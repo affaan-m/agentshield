@@ -1,14 +1,26 @@
 import chalk from "chalk";
 import type { OpusAnalysis } from "../types.js";
 
+export const DEFAULT_OPUS_ENGINE = "Claude Opus";
+
+/** Attribution for the analysis: Claude Opus only when it actually ran on Anthropic. */
+export function opusEngineLabel(provider: string): string {
+  if (provider === "atlascloud") return "Atlas Cloud";
+  if (provider === "orcarouter") return "OrcaRouter";
+  return DEFAULT_OPUS_ENGINE;
+}
+
 /**
  * Render the Opus multi-agent analysis to terminal.
  */
-export function renderOpusAnalysis(analysis: OpusAnalysis): string {
+export function renderOpusAnalysis(
+  analysis: OpusAnalysis,
+  engine: string = DEFAULT_OPUS_ENGINE
+): string {
   const lines: string[] = [];
 
   lines.push("");
-  lines.push(chalk.bold.magenta("  Claude Opus Multi-Agent Security Analysis"));
+  lines.push(chalk.bold.magenta(`  ${engine} Multi-Agent Security Analysis`));
   lines.push(chalk.dim("  Three-perspective adversarial review"));
   lines.push("");
 
@@ -61,7 +73,7 @@ export function renderOpusAnalysis(analysis: OpusAnalysis): string {
   lines.push("");
 
   lines.push(chalk.dim("  ─────────────────────────────────────────"));
-  lines.push(chalk.dim("  Powered by Claude Opus: three-agent adversarial analysis"));
+  lines.push(chalk.dim(`  Powered by ${engine}: three-agent adversarial analysis`));
   lines.push("");
 
   return lines.join("\n");
@@ -83,10 +95,13 @@ function renderInlineScore(score: number): string {
 /**
  * Render the full Opus analysis as markdown (for JSON/MD output).
  */
-export function renderOpusMarkdown(analysis: OpusAnalysis): string {
+export function renderOpusMarkdown(
+  analysis: OpusAnalysis,
+  engine: string = DEFAULT_OPUS_ENGINE
+): string {
   const lines: string[] = [];
 
-  lines.push("## Claude Opus Multi-Agent Analysis");
+  lines.push(`## ${engine} Multi-Agent Analysis`);
   lines.push("");
 
   lines.push("### Red Team (Attacker Perspective)");
