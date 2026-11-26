@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { renderOpusAnalysis, renderOpusMarkdown } from "../../src/opus/render.js";
+import {
+  renderOpusAnalysis,
+  renderOpusMarkdown,
+  opusEngineLabel,
+} from "../../src/opus/render.js";
 import type { OpusAnalysis } from "../../src/types.js";
 
 function makeAnalysis(overrides: Partial<OpusAnalysis> = {}): OpusAnalysis {
@@ -101,5 +105,25 @@ describe("renderOpusMarkdown", () => {
     expect(output).toContain("The config has exploitable attack surface.");
     expect(output).toContain("Defense in depth needed.");
     expect(output).toContain("Configuration needs hardening.");
+  });
+});
+
+describe("provider attribution", () => {
+  it("keeps Claude Opus for Anthropic runs", () => {
+    expect(opusEngineLabel("anthropic")).toBe("Claude Opus");
+    expect(renderOpusAnalysis(makeAnalysis())).toContain("Powered by Claude Opus");
+  });
+
+  it("does not attribute gateway-provider runs to Claude Opus", () => {
+    for (const provider of ["atlascloud", "orcarouter"]) {
+      const engine = opusEngineLabel(provider);
+      const terminal = renderOpusAnalysis(makeAnalysis(), engine);
+      const markdown = renderOpusMarkdown(makeAnalysis(), engine);
+      expect(terminal).toContain(`${engine} Multi-Agent Security Analysis`);
+      expect(terminal).toContain(`Powered by ${engine}`);
+      expect(terminal).not.toContain("Claude Opus");
+      expect(markdown).toContain(`## ${engine} Multi-Agent Analysis`);
+      expect(markdown).not.toContain("Claude Opus");
+    }
   });
 });

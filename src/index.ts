@@ -17,7 +17,7 @@ import {
   verifyEvidencePack,
   writeEvidencePack,
 } from "./evidence-pack/index.js";
-import { runOpusPipeline, renderOpusAnalysis } from "./opus/index.js";
+import { runOpusPipeline, renderOpusAnalysis, opusEngineLabel } from "./opus/index.js";
 import type { LLMProvider } from "./llm/client.js";
 import { requiredApiKeyEnv } from "./llm/client.js";
 import { applyFixesVerified, renderFixVerification } from "./fixer/index.js";
@@ -685,7 +685,7 @@ program
             provider,
           });
 
-          console.log(renderOpusAnalysis(opusAnalysis));
+          console.log(renderOpusAnalysis(opusAnalysis, opusEngineLabel(provider)));
           logger.log({
             level: "info",
             phase: "opus",
