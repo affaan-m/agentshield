@@ -102,7 +102,30 @@ export function discoverConfigFiles(rootPath: string): ScanTarget {
   const claudeRoots = new Set<string>([rootPath]);
   const exampleClaudeFiles = new Set<string>();
 
-  walkForClaudeRoots(rootPath, rootPath, claudeRoots, exampleClaudeFiles, new Set());
+  let realRootPath: string | null = null;
+  try {
+    realRootPath = realpathSync(rootPath);
+  } catch {
+    // An unresolvable root has nothing to walk.
+  }
+  if (realRootPath !== null) {
+    const walk: ClaudeRootWalk = {
+      scanRoot: rootPath,
+      realScanRoot: realRootPath,
+      claudeRoots,
+      exampleClaudeFiles,
+      visitedRealPaths: new Set(),
+      pendingLinks: [],
+    };
+    walkForClaudeRoots(walk, rootPath);
+    // Directory symlinks are walked only after every real directory, so an
+    // alias (for example under docs/) never claims a directory before its
+    // canonical path is classified. Aliases to already visited directories
+    // add nothing; links found while walking a link target join the queue.
+    for (let i = 0; i < walk.pendingLinks.length; i++) {
+      walkForClaudeRoots(walk, walk.pendingLinks[i]);
+    }
+  }
 
   for (const exampleClaudeFile of [...exampleClaudeFiles].sort()) {
     addDiscoveredFile(rootPath, exampleClaudeFile, "claude-md", files, seenFiles);
@@ -149,6 +172,12 @@ function isWithinScanRoot(scanRoot: string, targetPath: string): boolean {
     (relativePath !== ".." && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath));
 }
 
+function isIgnoredWithinScanRoot(realScanRoot: string, realTargetPath: string): boolean {
+  return relative(realScanRoot, realTargetPath)
+    .split(/[\\/]/)
+    .some((segment) => IGNORED_DIRS.has(segment));
+}
+
 function isSupportedExternalPluginMarketplace(
   scanRoot: string,
   linkPath: string,
@@ -167,13 +196,19 @@ function isSupportedExternalPluginMarketplace(
   );
 }
 
-function walkForClaudeRoots(
-  scanRoot: string,
-  dirPath: string,
-  claudeRoots: Set<string>,
-  exampleClaudeFiles: Set<string>,
-  visitedRealPaths: Set<string>
-): void {
+interface ClaudeRootWalk {
+  readonly scanRoot: string;
+  readonly realScanRoot: string;
+  readonly claudeRoots: Set<string>;
+  readonly exampleClaudeFiles: Set<string>;
+  /** Resolved directories already walked, across the whole scan. */
+  readonly visitedRealPaths: Set<string>;
+  /** Accepted directory symlinks, walked after the real tree. */
+  readonly pendingLinks: string[];
+}
+
+function walkForClaudeRoots(walk: ClaudeRootWalk, dirPath: string): void {
+  const { scanRoot, realScanRoot, claudeRoots, exampleClaudeFiles, visitedRealPaths } = walk;
   if (!statOrNull(dirPath)?.isDirectory()) return;
 
   let realDirPath: string;
@@ -184,14 +219,13 @@ function walkForClaudeRoots(
   }
   if (visitedRealPaths.has(realDirPath)) return;
   visitedRealPaths.add(realDirPath);
-  let realScanRoot: string;
+
+  let entries;
   try {
-    realScanRoot = realpathSync(scanRoot);
+    entries = readdirSync(dirPath, { withFileTypes: true });
   } catch {
     return;
   }
-
-  const entries = readdirSync(dirPath, { withFileTypes: true });
   for (const entry of entries) {
     const entryPath = join(dirPath, entry.name);
     const isDirectory =
@@ -205,10 +239,9 @@ function walkForClaudeRoots(
         } catch {
           continue;
         }
-        if (
-          !isWithinScanRoot(realScanRoot, realTargetPath) &&
-          !isSupportedExternalPluginMarketplace(scanRoot, entryPath, realTargetPath)
-        ) {
+        if (isWithinScanRoot(realScanRoot, realTargetPath)) {
+          if (isIgnoredWithinScanRoot(realScanRoot, realTargetPath)) continue;
+        } else if (!isSupportedExternalPluginMarketplace(scanRoot, entryPath, realTargetPath)) {
           continue;
         }
       }
@@ -220,13 +253,11 @@ function walkForClaudeRoots(
         claudeRoots.add(dirPath);
         continue;
       }
-      walkForClaudeRoots(
-        scanRoot,
-        entryPath,
-        claudeRoots,
-        exampleClaudeFiles,
-        visitedRealPaths
-      );
+      if (entry.isSymbolicLink()) {
+        walk.pendingLinks.push(entryPath);
+      } else {
+        walkForClaudeRoots(walk, entryPath);
+      }
       continue;
     }
 
