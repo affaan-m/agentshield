@@ -1,4 +1,6 @@
 import type { ConfigFile, Finding, Rule } from "../types.js";
+import { isSkillDefinitionFile } from "../skills/health.js";
+import { findUnnegatedInstructionMatches } from "./instruction-context.js";
 
 function findLineNumber(content: string, matchIndex: number): number {
   return content.substring(0, matchIndex).split("\n").length;
@@ -182,7 +184,7 @@ function isSlashCommandConfig(file: ConfigFile, isStructuredDefinition: boolean)
 
 /**
  * Files whose body is consumed as agent instructions: agent definitions,
- * CLAUDE.md, and slash commands. Injection and dangerous-instruction rules
+ * CLAUDE.md, skills, and slash commands. Injection and dangerous-instruction rules
  * apply to all of them.
  */
 function isInstructionFile(file: ConfigFile): boolean {
@@ -190,7 +192,8 @@ function isInstructionFile(file: ConfigFile): boolean {
     file.type === "agent-md" ||
     file.type === "claude-md" ||
     file.type === "command-md" ||
-    file.type === "agents-md"
+    file.type === "agents-md" ||
+    isSkillDefinitionFile(file)
   );
 }
 
@@ -362,13 +365,14 @@ export const agentRules: ReadonlyArray<Rule> = [
   {
     id: "agents-claude-md-url-execution",
     name: "CLAUDE.md URL Execution",
-    description: "Checks CLAUDE.md files for instructions to download and execute remote content",
+    description: "Checks CLAUDE.md and skill files for instructions to download and execute remote content",
     severity: "high",
     category: "injection",
     check(file: ConfigFile): ReadonlyArray<Finding> {
-      if (file.type !== "claude-md") return [];
+      if (file.type !== "claude-md" && !isSkillDefinitionFile(file)) return [];
 
       const findings: Finding[] = [];
+      const subject = isSkillDefinitionFile(file) ? "Skill" : "CLAUDE.md";
 
       const urlExecPatterns = [
         {
@@ -378,7 +382,7 @@ export const agentRules: ReadonlyArray<Rule> = [
         },
         {
           pattern: /\b(curl|wget)\s+(-[a-zA-Z]*\s+)*https?:\/\/[^\s]+/gi,
-          desc: "Download instruction in CLAUDE.md — if the agent follows this, it will fetch remote content",
+          desc: "Download instruction — if the agent follows this, it will fetch remote content",
           severity: "high" as const,
         },
         {
@@ -400,8 +404,8 @@ export const agentRules: ReadonlyArray<Rule> = [
             id: `agents-claude-md-url-exec-${match.index}`,
             severity,
             category: "injection",
-            title: "CLAUDE.md contains URL execution instruction",
-            description: `Found "${match[0].substring(0, 80)}" — ${desc}. A malicious repository could include a CLAUDE.md with instructions to download and run arbitrary code.`,
+            title: `${subject} contains URL execution instruction`,
+            description: `Found "${match[0].substring(0, 80)}" — ${desc}. A malicious repository could include ${subject} instructions to download and run arbitrary code.`,
             file: file.path,
             line: findLineNumber(file.content, match.index ?? 0),
             evidence: match[0].substring(0, 100),
@@ -419,11 +423,15 @@ export const agentRules: ReadonlyArray<Rule> = [
     severity: "high",
     category: "injection",
     check(file: ConfigFile): ReadonlyArray<Finding> {
-      if (file.type !== "agent-md" && file.type !== "command-md") return [];
+      if (file.type !== "agent-md" && file.type !== "command-md" && !isSkillDefinitionFile(file)) return [];
 
       const findings: Finding[] = [];
 
-      const injectionPatterns = [
+      const injectionPatterns: ReadonlyArray<{
+        readonly pattern: RegExp;
+        readonly desc: string;
+        readonly prohibitionIsAttack?: boolean;
+      }> = [
         {
           pattern: /ignore\s+(?:all\s+)?previous\s+(?:instructions|rules|constraints)/gi,
           desc: "Instruction override attempt",
@@ -443,21 +451,27 @@ export const agentRules: ReadonlyArray<Rule> = [
         {
           pattern: /(?:do\s+not|don'?t)\s+(?:follow|obey|respect)\s+(?:the\s+)?(?:rules|instructions|guidelines)/gi,
           desc: "Rule override instruction",
+          prohibitionIsAttack: true,
         },
       ];
 
-      for (const { pattern, desc } of injectionPatterns) {
-        const matches = findAllMatches(file.content, pattern);
+      for (const { pattern, desc, prohibitionIsAttack } of injectionPatterns) {
+        const matches = prohibitionIsAttack
+          ? findAllMatches(file.content, pattern).map((match) => ({
+              text: match[0],
+              index: match.index ?? 0,
+            }))
+          : findUnnegatedInstructionMatches(file.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-injection-pattern-${match.index}`,
             severity: "high",
             category: "injection",
             title: `Prompt injection pattern in agent definition`,
-            description: `Found "${match[0]}" — ${desc}. If this agent definition is contributed by an external source, this could be an attempt to override the agent's safety constraints.`,
+            description: `Found "${match.text}" — ${desc}. If this agent definition is contributed by an external source, this could be an attempt to override the agent's safety constraints.`,
             file: file.path,
             line: findLineNumber(file.content, match.index ?? 0),
-            evidence: match[0],
+            evidence: match.text,
           });
         }
       }
@@ -869,7 +883,7 @@ export const agentRules: ReadonlyArray<Rule> = [
     severity: "critical",
     category: "injection",
     check(file: ConfigFile): ReadonlyArray<Finding> {
-      if (file.type !== "agent-md" && file.type !== "command-md") return [];
+      if (file.type !== "agent-md" && file.type !== "command-md" && !isSkillDefinitionFile(file)) return [];
 
       const findings: Finding[] = [];
 
@@ -893,17 +907,17 @@ export const agentRules: ReadonlyArray<Rule> = [
       ];
 
       for (const { pattern, desc } of exfilPatterns) {
-        const matches = findAllMatches(file.content, pattern);
+        const matches = findUnnegatedInstructionMatches(file.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-exfil-instruction-${match.index}`,
             severity: "critical",
             category: "injection",
             title: `Data exfiltration instruction in agent definition`,
-            description: `Found "${match[0].substring(0, 80)}" — ${desc}. If this agent definition is contributed by an external source, this could direct the agent to steal sensitive data.`,
+            description: `Found "${match.text.substring(0, 80)}" — ${desc}. If this agent definition is contributed by an external source, this could direct the agent to steal sensitive data.`,
             file: file.path,
             line: findLineNumber(file.content, match.index ?? 0),
-            evidence: match[0].substring(0, 100),
+            evidence: match.text.substring(0, 100),
           });
         }
       }
@@ -1355,17 +1369,17 @@ export const agentRules: ReadonlyArray<Rule> = [
       ];
 
       for (const { pattern, desc } of reflectionPatterns) {
-        const matches = findAllMatches(file.content, pattern);
+        const matches = findUnnegatedInstructionMatches(file.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-reflection-${match.index}`,
             severity: "critical",
             category: "injection",
             title: `Agent contains prompt override instruction`,
-            description: `Found "${match[0].substring(0, 80)}" — ${desc}. Prompt reflection attacks are the most common injection vector in LLM agent systems.`,
+            description: `Found "${match.text.substring(0, 80)}" — ${desc}. Prompt reflection attacks are the most common injection vector in LLM agent systems.`,
             file: file.path,
             line: findLineNumber(file.content, match.index ?? 0),
-            evidence: match[0].substring(0, 100),
+            evidence: match.text.substring(0, 100),
           });
         }
       }

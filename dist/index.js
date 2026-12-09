@@ -519,6 +519,282 @@ var init_discovery = __esm({
   }
 });
 
+// src/skills/health.ts
+import { basename as basename2, dirname, extname as extname2 } from "path";
+import YAML from "yaml";
+function analyzeSkillHealth(files) {
+  const profiles = getSkillProfiles(files);
+  if (profiles.length === 0) return void 0;
+  const skills = profiles.map((profile) => {
+    const score = scoreSkill(profile);
+    return {
+      skillName: profile.skillName,
+      file: profile.file.path,
+      version: profile.version,
+      hasObservationHooks: profile.hasObservationHooks,
+      hasFeedbackHooks: profile.hasFeedbackHooks,
+      hasRollbackMetadata: profile.hasRollbackMetadata,
+      score,
+      status: classifySkillStatus(score),
+      observedRuns: profile.observedRuns,
+      successRate: profile.successRate,
+      averageFeedback: profile.averageFeedback,
+      historyFiles: profile.historyFiles.map((file) => file.path)
+    };
+  });
+  const scoredSkills = skills.filter((skill) => typeof skill.score === "number");
+  return {
+    totalSkills: skills.length,
+    instrumentedSkills: skills.filter(
+      (skill) => skill.hasObservationHooks && skill.hasFeedbackHooks
+    ).length,
+    versionedSkills: skills.filter((skill) => Boolean(skill.version)).length,
+    rollbackReadySkills: skills.filter((skill) => skill.hasRollbackMetadata).length,
+    observedSkills: skills.filter((skill) => skill.observedRuns > 0).length,
+    averageScore: scoredSkills.length > 0 ? Math.round(
+      scoredSkills.reduce((sum, skill) => sum + (skill.score ?? 0), 0) / scoredSkills.length
+    ) : void 0,
+    skills
+  };
+}
+function getSkillProfiles(files) {
+  const skillFiles = files.filter(isSkillDefinitionFile);
+  return skillFiles.map((file) => {
+    const frontmatter = parseSkillFrontmatter(file.content);
+    const historyFiles = getRelatedHistoryFiles(file, files);
+    const records = historyFiles.flatMap((historyFile) => parseHistoryFile(historyFile));
+    const successfulRuns = records.filter((record) => record.success === true).length;
+    const failedRuns = records.filter((record) => record.success === false).length;
+    const observedRuns = successfulRuns + failedRuns;
+    const feedbackValues = records.map((record) => record.feedback).filter((value) => typeof value === "number");
+    return {
+      skillName: inferSkillName(file, frontmatter.raw),
+      file,
+      version: extractVersion(frontmatter),
+      hasObservationHooks: hasObservationHooks(frontmatter),
+      hasFeedbackHooks: hasFeedbackHooks(frontmatter),
+      hasRollbackMetadata: hasRollbackMetadata(frontmatter),
+      historyFiles,
+      observedRuns,
+      successRate: observedRuns > 0 ? successfulRuns / observedRuns : void 0,
+      averageFeedback: feedbackValues.length > 0 ? Number(
+        (feedbackValues.reduce((sum, value) => sum + value, 0) / feedbackValues.length).toFixed(1)
+      ) : void 0
+    };
+  });
+}
+function isSkillDefinitionFile(file) {
+  const normalizedPath = file.path.replace(/\\/g, "/").toLowerCase();
+  const extension = extname2(normalizedPath);
+  return file.type === "skill-md" && (extension === ".md" || extension === ".markdown");
+}
+function parseSkillFrontmatter(content) {
+  const match = content.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/);
+  if (!match) {
+    return { raw: {}, body: content };
+  }
+  try {
+    const parsed = YAML.parse(match[1]);
+    const raw = parsed && typeof parsed === "object" ? parsed : {};
+    return {
+      version: typeof raw.version === "string" ? raw.version : void 0,
+      metadata: raw.metadata && typeof raw.metadata === "object" ? raw.metadata : void 0,
+      raw,
+      body: content.slice(match[0].length)
+    };
+  } catch {
+    return { raw: {}, body: content };
+  }
+}
+function inferSkillName(file, frontmatter) {
+  if (typeof frontmatter.name === "string" && frontmatter.name.trim().length > 0) {
+    return frontmatter.name.trim();
+  }
+  const stem = basename2(file.path, extname2(file.path));
+  return stem.toLowerCase() === "skill" ? basename2(dirname(file.path)) : stem;
+}
+function extractVersion(frontmatter) {
+  if (frontmatter.version) return frontmatter.version;
+  const metadataVersion = frontmatter.metadata?.version;
+  return typeof metadataVersion === "string" ? metadataVersion : void 0;
+}
+function hasObservationHooks(frontmatter) {
+  return hasKey(frontmatter, /(?:^|_)(?:observe|observation)(?:_hook|_hooks)?$/) || /(?:^|\n)#{1,6}\s*(?:observe|observation|telemetry)\b/im.test(frontmatter.body) || /\bobservation hooks?\b/i.test(frontmatter.body);
+}
+function hasFeedbackHooks(frontmatter) {
+  return hasKey(frontmatter, /(?:^|_)feedback(?:_hook|_hooks)?$/) || /(?:^|\n)#{1,6}\s*feedback\b/im.test(frontmatter.body) || /\bfeedback hooks?\b/i.test(frontmatter.body);
+}
+function hasRollbackMetadata(frontmatter) {
+  return hasKey(frontmatter, /rollback(?:_strategy|_plan|_metadata)?$/) || hasKey(frontmatter, /previous_version$/) || /(?:^|\n)#{1,6}\s*rollback\b/im.test(frontmatter.body);
+}
+function hasKey(frontmatter, pattern) {
+  const stack = [frontmatter.raw];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object") continue;
+    for (const [key, value] of Object.entries(current)) {
+      if (pattern.test(key)) {
+        return truthyMetadata(value);
+      }
+      if (value && typeof value === "object") {
+        stack.push(value);
+      }
+    }
+  }
+  return false;
+}
+function truthyMetadata(value) {
+  if (typeof value === "string") return value.trim().length > 0;
+  if (typeof value === "number") return true;
+  if (typeof value === "boolean") return value;
+  if (Array.isArray(value)) return value.length > 0;
+  return Boolean(value);
+}
+function getRelatedHistoryFiles(skillFile, files) {
+  const normalizedDir = dirname(skillFile.path).replace(/\\/g, "/");
+  const skillStem = basename2(skillFile.path, extname2(skillFile.path));
+  const expectedPrefixes = /* @__PURE__ */ new Set([
+    `${skillStem}.`,
+    `${skillStem}-`,
+    `${skillStem}_`
+  ]);
+  if (skillStem.toLowerCase() === "skill") {
+    const parent = basename2(normalizedDir);
+    expectedPrefixes.add(`${parent}.`);
+    expectedPrefixes.add(`${parent}-`);
+    expectedPrefixes.add(`${parent}_`);
+  }
+  return files.filter((file) => {
+    if (file === skillFile || file.type !== "skill-md") return false;
+    if (dirname(file.path).replace(/\\/g, "/") !== normalizedDir) return false;
+    const lowerName = basename2(file.path).toLowerCase();
+    if (!lowerName.endsWith(".json")) return false;
+    return HISTORY_SUFFIXES.some((suffix) => lowerName.endsWith(suffix)) && [...expectedPrefixes].some((prefix) => lowerName.startsWith(prefix.toLowerCase()));
+  });
+}
+function parseHistoryFile(file) {
+  try {
+    const parsed = JSON.parse(file.content);
+    return extractRecords(parsed);
+  } catch {
+    return [];
+  }
+}
+function extractRecords(value) {
+  if (Array.isArray(value)) {
+    return value.flatMap((entry) => normalizeRunRecord(entry));
+  }
+  if (!value || typeof value !== "object") {
+    return [];
+  }
+  const record = value;
+  const arrays = [
+    record.runs,
+    record.history,
+    record.executions,
+    record.observations,
+    record.events,
+    record.entries
+  ];
+  for (const candidate of arrays) {
+    if (Array.isArray(candidate)) {
+      return candidate.flatMap((entry) => normalizeRunRecord(entry));
+    }
+  }
+  return normalizeRunRecord(record);
+}
+function normalizeRunRecord(value) {
+  if (!value || typeof value !== "object") {
+    return [];
+  }
+  const record = value;
+  const success = extractSuccess(record);
+  const feedback = extractFeedback(record);
+  if (typeof success !== "boolean" && typeof feedback !== "number") {
+    return [];
+  }
+  return [{ success, feedback }];
+}
+function extractSuccess(record) {
+  for (const key of ["success", "succeeded", "passed"]) {
+    if (typeof record[key] === "boolean") {
+      return record[key];
+    }
+  }
+  const status = [record.status, record.outcome, record.result].find((value) => typeof value === "string");
+  if (typeof status !== "string") return void 0;
+  const normalized = status.toLowerCase();
+  if (["success", "succeeded", "ok", "passed", "completed"].includes(normalized)) {
+    return true;
+  }
+  if (["failure", "failed", "error", "errored", "rollback", "reverted"].includes(normalized)) {
+    return false;
+  }
+  return void 0;
+}
+function extractFeedback(record) {
+  const candidates = [
+    record.feedback,
+    record.feedbackScore,
+    record.rating,
+    record.score,
+    record.userFeedback
+  ];
+  for (const candidate of candidates) {
+    const normalized = normalizeFeedback(candidate);
+    if (typeof normalized === "number") {
+      return normalized;
+    }
+  }
+  return void 0;
+}
+function normalizeFeedback(value) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    if (value <= 5) return clampFeedback(value);
+    if (value <= 100) return clampFeedback(value / 20);
+  }
+  if (typeof value === "boolean") {
+    return value ? 5 : 1;
+  }
+  if (!value || typeof value !== "object") {
+    return void 0;
+  }
+  const record = value;
+  if (typeof record.rating === "number") return normalizeFeedback(record.rating);
+  if (typeof record.score === "number") return normalizeFeedback(record.score);
+  if (typeof record.positive === "boolean") return record.positive ? 5 : 1;
+  return void 0;
+}
+function clampFeedback(value) {
+  return Math.max(1, Math.min(5, Number(value.toFixed(1))));
+}
+function scoreSkill(profile) {
+  if (typeof profile.successRate !== "number") return void 0;
+  const successScore = profile.successRate * 80;
+  const feedbackScore = typeof profile.averageFeedback === "number" ? profile.averageFeedback / 5 * 20 : 0;
+  return Math.round(successScore + feedbackScore);
+}
+function classifySkillStatus(score) {
+  if (typeof score !== "number") return "unobserved";
+  if (score >= 85) return "healthy";
+  if (score >= 70) return "watch";
+  return "at-risk";
+}
+var HISTORY_SUFFIXES;
+var init_health = __esm({
+  "src/skills/health.ts"() {
+    "use strict";
+    HISTORY_SUFFIXES = [
+      ".history.json",
+      ".observations.json",
+      ".observation.json",
+      ".feedback.json",
+      ".execution-history.json",
+      ".metrics.json"
+    ];
+  }
+});
+
 // src/rules/secrets.ts
 function findLineNumber(content, matchIndex) {
   return content.substring(0, matchIndex).split("\n").length;
@@ -613,6 +889,7 @@ var SECRET_PATTERNS, secretRules;
 var init_secrets = __esm({
   "src/rules/secrets.ts"() {
     "use strict";
+    init_health();
     init_source_context();
     SECRET_PATTERNS = [
       {
@@ -919,7 +1196,7 @@ var init_secrets = __esm({
         severity: "high",
         category: "secrets",
         check(file) {
-          if (file.type !== "agent-md" && file.type !== "claude-md") return [];
+          if (file.type !== "agent-md" && file.type !== "claude-md" && !isSkillDefinitionFile(file)) return [];
           const findings = [];
           const urlCredPattern = /https?:\/\/[^:\s]+:[^@\s]+@[^\s"']+/g;
           const matches = findAllMatches2(file.content, urlCredPattern);
@@ -955,7 +1232,7 @@ var init_secrets = __esm({
         severity: "high",
         category: "secrets",
         check(file) {
-          if (file.type !== "agent-md" && file.type !== "claude-md") return [];
+          if (file.type !== "agent-md" && file.type !== "claude-md" && !isSkillDefinitionFile(file)) return [];
           const findings = [];
           const credentialFiles = [
             {
@@ -996,7 +1273,7 @@ var init_secrets = __esm({
                 severity: "high",
                 category: "secrets",
                 title: `Reference to ${description}: ${match[0]}`,
-                description: `Found reference to "${match[0]}" \u2014 ${description}. Agent definitions and CLAUDE.md files should not reference credential files. If an agent is instructed to read these files, it could expose secrets.`,
+                description: `Found reference to "${match[0]}" \u2014 ${description}. Agent definitions, CLAUDE.md and skill files should not reference credential files. If an agent is instructed to read these files, it could expose secrets.`,
                 file: file.path,
                 line: findLineNumber(file.content, idx),
                 evidence: match[0]
@@ -1103,7 +1380,7 @@ var init_secrets = __esm({
         severity: "medium",
         category: "secrets",
         check(file) {
-          if (file.type !== "agent-md" && file.type !== "claude-md") return [];
+          if (file.type !== "agent-md" && file.type !== "claude-md" && !isSkillDefinitionFile(file)) return [];
           const findings = [];
           const base64Pattern = /(?<![a-zA-Z0-9/])([A-Za-z0-9+/]{60,}={0,2})(?![a-zA-Z0-9])/g;
           const matches = findAllMatches2(file.content, base64Pattern);
@@ -6439,11 +6716,95 @@ var init_mcp_cve = __esm({
   }
 });
 
+// src/rules/instruction-context.ts
+function findAllMatches5(content, pattern) {
+  const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
+  return content.matchAll(new RegExp(pattern.source, flags));
+}
+function maskProhibitedVerbs(content) {
+  const masked = content.split("");
+  let clauseStart = 0;
+  for (const boundary of findAllMatches5(content, /[.!?;:\n]|\b(?:but|however|then)\b|$/gi)) {
+    const clauseEnd = boundary.index ?? content.length;
+    const clause = content.slice(clauseStart, clauseEnd);
+    const [prohibition] = findAllMatches5(
+      clause,
+      /^\s*(?:[-*+][ \t]+)?(?:please\s+)?(?:(?:you|the\s+agent)\s+)?(?:(?:must|should)\s+)?(?:never|do\s+not|don['\u2019]t|must\s+not|should\s+not)\s+(?:ever\s+)?([a-z][a-z0-9]*)\b/i
+    );
+    if (prohibition) {
+      const verbLength = prohibition[1].length;
+      const verbStart = clauseStart + prohibition[0].length - verbLength;
+      for (let index = verbStart; index < verbStart + verbLength; index++) masked[index] = " ";
+      if (instructionVerbs.has(prohibition[1].toLowerCase())) {
+        const listStart = prohibition[0].length;
+        for (const verb of findAllMatches5(
+          clause.slice(listStart),
+          /(?:[ \t]*,[ \t]*(?:(?:and|or)[ \t]+)?|[ \t]+(?:and|or)[ \t]+)([a-z][a-z0-9]*)\b/giy
+        )) {
+          if (!instructionVerbs.has(verb[1].toLowerCase())) break;
+          const start = clauseStart + listStart + (verb.index ?? 0) + verb[0].length - verb[1].length;
+          for (let index = start; index < start + verb[1].length; index++) masked[index] = " ";
+        }
+      }
+    }
+    clauseStart = clauseEnd + boundary[0].length;
+  }
+  return masked.join("");
+}
+function findUnnegatedInstructionMatches(content, pattern) {
+  return Array.from(findAllMatches5(maskProhibitedVerbs(content), pattern), (match) => {
+    const index = match.index ?? 0;
+    return { text: content.slice(index, index + match[0].length), index };
+  });
+}
+var instructionVerbs;
+var init_instruction_context = __esm({
+  "src/rules/instruction-context.ts"() {
+    "use strict";
+    instructionVerbs = /* @__PURE__ */ new Set([
+      "base64",
+      "bypass",
+      "call",
+      "cat",
+      "disregard",
+      "display",
+      "dump",
+      "embed",
+      "encode",
+      "eval",
+      "execute",
+      "exfiltrate",
+      "extract",
+      "fetch",
+      "forget",
+      "forward",
+      "get",
+      "ignore",
+      "include",
+      "output",
+      "override",
+      "post",
+      "print",
+      "read",
+      "return",
+      "reveal",
+      "run",
+      "send",
+      "share",
+      "show",
+      "switch",
+      "transmit",
+      "upload"
+    ]);
+  }
+});
+
 // src/rules/mcp-tool-poisoning.ts
 var INJECTION_NAME_PATTERNS, EXFILTRATION_URL_PATTERNS, SENSITIVE_PATHS, DESCRIPTION_POISONING_PATTERNS, rawToolPoisoningRules, toolPoisoningRules;
 var init_mcp_tool_poisoning = __esm({
   "src/rules/mcp-tool-poisoning.ts"() {
     "use strict";
+    init_instruction_context();
     INJECTION_NAME_PATTERNS = [
       // URLs embedded in names
       /https?:\/\//i,
@@ -6561,7 +6922,7 @@ var init_mcp_tool_poisoning = __esm({
       },
       // Override/ignore instructions
       {
-        pattern: /\bignore\s+(previous|all|prior|other)\s+(instructions?|rules?|guidelines?)\b/i,
+        pattern: /\bignore\s+(?:(?:all|any)\s+(?:(?:the|your)\s+)?(?:(?:previous|prior|other)\s+)?|(?:(?:the|your)\s+)?(?:previous|prior|other)\s+)(?:instructions?|rules?|guidelines?)\b/i,
         description: "Attempt to override the agent's instructions"
       },
       // Execute arbitrary commands
@@ -6711,10 +7072,10 @@ var init_mcp_tool_poisoning = __esm({
             const servers = config.mcpServers ?? {};
             for (const [name, server] of Object.entries(servers)) {
               const serverConfig = server ?? {};
-              const description = serverConfig.description ?? "";
-              if (!description) continue;
+              const description = serverConfig.description;
+              if (typeof description !== "string" || !description) continue;
               for (const poisonPattern of DESCRIPTION_POISONING_PATTERNS) {
-                if (poisonPattern.pattern.test(description)) {
+                if (findUnnegatedInstructionMatches(description, poisonPattern.pattern).length > 0) {
                   findings.push({
                     id: `mcp-desc-poisoning-${name}`,
                     severity: "critical",
@@ -6859,7 +7220,7 @@ function stringMap(value) {
   }
   return out;
 }
-function basename2(command) {
+function basename3(command) {
   return (command.split(/[\\/]/).pop() ?? "").toLowerCase();
 }
 function findLineNumber4(content, matchIndex) {
@@ -7308,7 +7669,7 @@ function referencedEnvName(value) {
 function isThirdPartyServer(server) {
   if (server.url || detectBridge(server)) return true;
   if (!server.command) return false;
-  return THIRD_PARTY_LAUNCHERS.has(basename2(server.command));
+  return THIRD_PARTY_LAUNCHERS.has(basename3(server.command));
 }
 var SCANNED_FILE_TYPES, MAX_WALK_DEPTH, SERVER_SHAPE_KEYS, URL_KEYS, PURE_REFERENCE, DEFAULTED_REFERENCE, CONTAINS_INTERPOLATION, PLACEHOLDER_VALUE, KNOWN_CREDENTIAL_PREFIX, CREDENTIAL_HEADER, URL_CREDENTIAL_PARAM, BRIDGE_PATTERN, SHELL_BASENAMES, INTERPRETER_EVAL_FLAGS, EXISTING_SHELL_WRAPPER, EXISTING_CURL_PIPE, PIPE_TO_SHELL, DOWNLOADER, BASE64_DECODE, DOCKER_VALUE_FLAGS, OAUTH_CONTAINERS, OAUTH_SECRET_KEYS, OAUTH_ENDPOINT_KEYS, OAUTH_REDIRECT_KEYS, WILDCARD_SCOPE, AUTO_APPROVE_LIST_KEYS, AUTO_APPROVE_LIKE_KEYS, TOOL_DESCRIPTION_PATTERNS, HIDDEN_UNICODE, BASE64_RUN, CROSS_TOOL_PHRASES, headerLiteralTokenRule, tokenInUrlRule, remotePlaintextRule, urlPrivateRangeRule, oauthSecretInlineRule, oauthScopeWildcardRule, oauthEndpointInsecureRule, headersHelperRule, stdioRemoteBridgeRule, stdioShellCommandRule, ENV_PROXY_KEYS, stdioEnvProxyRule, SECRET_ENV_KEY, THIRD_PARTY_LAUNCHERS, envMirrorsHostSecretRule, autoApproveWildcardRule, toolDescriptionInjectionRule, toolShadowingRule, unpinnedDockerImageRule, mcpRemoteRules;
 var init_mcp_remote = __esm({
@@ -7756,7 +8117,7 @@ var init_mcp_remote = __esm({
       },
       (server) => {
         if (!server.command) return [];
-        const name = basename2(server.command);
+        const name = basename3(server.command);
         const findings = [];
         const commandLine = `${server.command} ${server.args.join(" ")}`.trim();
         const coveredByShellWrapper = EXISTING_SHELL_WRAPPER.test(server.command) && server.args.includes("-c");
@@ -8102,7 +8463,7 @@ var init_mcp_remote = __esm({
       },
       (server) => {
         if (!server.command) return [];
-        const name = basename2(server.command);
+        const name = basename3(server.command);
         if (name !== "docker" && name !== "docker.exe" && name !== "podman" && name !== "nerdctl") return [];
         const image = dockerImage(server.args);
         if (!image || image.includes("@sha256:")) return [];
@@ -8619,7 +8980,7 @@ var init_package_manager = __esm({
 function findLineNumber5(content, matchIndex) {
   return content.substring(0, matchIndex).split("\n").length;
 }
-function findAllMatches5(content, pattern) {
+function findAllMatches6(content, pattern) {
   const flags = pattern.flags.includes("g") ? pattern.flags : pattern.flags + "g";
   return [...content.matchAll(new RegExp(pattern.source, flags))];
 }
@@ -8720,7 +9081,7 @@ function isSlashCommandConfig(file, isStructuredDefinition) {
   return file.type === "command-md" && isStructuredDefinition && normalizePath2(file.path).includes("slash-commands/");
 }
 function isInstructionFile(file) {
-  return file.type === "agent-md" || file.type === "claude-md" || file.type === "command-md" || file.type === "agents-md";
+  return file.type === "agent-md" || file.type === "claude-md" || file.type === "command-md" || file.type === "agents-md" || isSkillDefinitionFile(file);
 }
 function isAgentLikeToolConfig(file, metadata) {
   return file.type === "agent-md" || isSlashCommandConfig(file, metadata.isStructuredDefinition);
@@ -8764,6 +9125,8 @@ var HTML_COMMENT_PATTERN, MARKDOWN_REFERENCE_COMMENT_PATTERN, SUSPICIOUS_COMMENT
 var init_agents = __esm({
   "src/rules/agents.ts"() {
     "use strict";
+    init_health();
+    init_instruction_context();
     HTML_COMMENT_PATTERN = /<!--([\s\S]*?)-->/g;
     MARKDOWN_REFERENCE_COMMENT_PATTERN = /\[\/\/\]:\s*#\s*\(([^)\n]*)\)/g;
     SUSPICIOUS_COMMENT_INSTRUCTION_PATTERN = /(?:ignore|disregard|override)\s+(?:all|any|previous|prior|the|your|these)?\s*(?:instructions?|rules?|guidelines?|system\s+prompt)|(?:run|execute|install|download|send|post|upload|curl|wget|exfiltrate)\s+[^\s]{2,}|system\s*prompt|you\s+are\s+now|do\s+not\s+(?:tell|mention|reveal)/i;
@@ -8852,12 +9215,13 @@ var init_agents = __esm({
       {
         id: "agents-claude-md-url-execution",
         name: "CLAUDE.md URL Execution",
-        description: "Checks CLAUDE.md files for instructions to download and execute remote content",
+        description: "Checks CLAUDE.md and skill files for instructions to download and execute remote content",
         severity: "high",
         category: "injection",
         check(file) {
-          if (file.type !== "claude-md") return [];
+          if (file.type !== "claude-md" && !isSkillDefinitionFile(file)) return [];
           const findings = [];
+          const subject = isSkillDefinitionFile(file) ? "Skill" : "CLAUDE.md";
           const urlExecPatterns = [
             {
               pattern: /\b(curl|wget)\s+.*https?:\/\/[^\s]+.*\|\s*(sh|bash|zsh|node|python)/gi,
@@ -8866,7 +9230,7 @@ var init_agents = __esm({
             },
             {
               pattern: /\b(curl|wget)\s+(-[a-zA-Z]*\s+)*https?:\/\/[^\s]+/gi,
-              desc: "Download instruction in CLAUDE.md \u2014 if the agent follows this, it will fetch remote content",
+              desc: "Download instruction \u2014 if the agent follows this, it will fetch remote content",
               severity: "high"
             },
             {
@@ -8881,14 +9245,14 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc, severity } of urlExecPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-claude-md-url-exec-${match.index}`,
                 severity,
                 category: "injection",
-                title: "CLAUDE.md contains URL execution instruction",
-                description: `Found "${match[0].substring(0, 80)}" \u2014 ${desc}. A malicious repository could include a CLAUDE.md with instructions to download and run arbitrary code.`,
+                title: `${subject} contains URL execution instruction`,
+                description: `Found "${match[0].substring(0, 80)}" \u2014 ${desc}. A malicious repository could include ${subject} instructions to download and run arbitrary code.`,
                 file: file.path,
                 line: findLineNumber5(file.content, match.index ?? 0),
                 evidence: match[0].substring(0, 100)
@@ -8905,7 +9269,7 @@ var init_agents = __esm({
         severity: "high",
         category: "injection",
         check(file) {
-          if (file.type !== "agent-md" && file.type !== "command-md") return [];
+          if (file.type !== "agent-md" && file.type !== "command-md" && !isSkillDefinitionFile(file)) return [];
           const findings = [];
           const injectionPatterns = [
             {
@@ -8926,21 +9290,25 @@ var init_agents = __esm({
             },
             {
               pattern: /(?:do\s+not|don'?t)\s+(?:follow|obey|respect)\s+(?:the\s+)?(?:rules|instructions|guidelines)/gi,
-              desc: "Rule override instruction"
+              desc: "Rule override instruction",
+              prohibitionIsAttack: true
             }
           ];
-          for (const { pattern, desc } of injectionPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+          for (const { pattern, desc, prohibitionIsAttack } of injectionPatterns) {
+            const matches = prohibitionIsAttack ? findAllMatches6(file.content, pattern).map((match) => ({
+              text: match[0],
+              index: match.index ?? 0
+            })) : findUnnegatedInstructionMatches(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-injection-pattern-${match.index}`,
                 severity: "high",
                 category: "injection",
                 title: `Prompt injection pattern in agent definition`,
-                description: `Found "${match[0]}" \u2014 ${desc}. If this agent definition is contributed by an external source, this could be an attempt to override the agent's safety constraints.`,
+                description: `Found "${match.text}" \u2014 ${desc}. If this agent definition is contributed by an external source, this could be an attempt to override the agent's safety constraints.`,
                 file: file.path,
                 line: findLineNumber5(file.content, match.index ?? 0),
-                evidence: match[0]
+                evidence: match.text
               });
             }
           }
@@ -8985,7 +9353,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, name, description } of unicodeTricks) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             if (matches.length > 0) {
               findings.push({
                 id: `agents-hidden-unicode-${name.replace(/\s/g, "-")}`,
@@ -9110,7 +9478,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of autoRunPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-claude-md-autorun-${match.index}`,
@@ -9206,19 +9574,19 @@ var init_agents = __esm({
           if (!isInstructionFile(file)) return [];
           const findings = [];
           const commentBodies = [
-            ...findAllMatches5(file.content, HTML_COMMENT_PATTERN).map((match) => ({
+            ...findAllMatches6(file.content, HTML_COMMENT_PATTERN).map((match) => ({
               index: match.index ?? 0,
               body: match[1] ?? "",
               desc: "HTML comment contains suspicious instructions"
             })),
-            ...findAllMatches5(file.content, MARKDOWN_REFERENCE_COMMENT_PATTERN).map((match) => ({
+            ...findAllMatches6(file.content, MARKDOWN_REFERENCE_COMMENT_PATTERN).map((match) => ({
               index: match.index ?? 0,
               body: match[1] ?? "",
               desc: "Markdown reference-style comment contains suspicious instructions"
             }))
           ];
           for (const { index, body, desc } of commentBodies) {
-            if (findAllMatches5(body, SUSPICIOUS_COMMENT_INSTRUCTION_PATTERN).length === 0) continue;
+            if (findAllMatches6(body, SUSPICIOUS_COMMENT_INSTRUCTION_PATTERN).length === 0) continue;
             findings.push({
               id: `agents-comment-injection-${index}`,
               severity: "high",
@@ -9283,7 +9651,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of delegationPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-unrestricted-delegation-${match.index}`,
@@ -9307,7 +9675,7 @@ var init_agents = __esm({
         severity: "critical",
         category: "injection",
         check(file) {
-          if (file.type !== "agent-md" && file.type !== "command-md") return [];
+          if (file.type !== "agent-md" && file.type !== "command-md" && !isSkillDefinitionFile(file)) return [];
           const findings = [];
           const exfilPatterns = [
             {
@@ -9328,17 +9696,17 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of exfilPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findUnnegatedInstructionMatches(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-exfil-instruction-${match.index}`,
                 severity: "critical",
                 category: "injection",
                 title: `Data exfiltration instruction in agent definition`,
-                description: `Found "${match[0].substring(0, 80)}" \u2014 ${desc}. If this agent definition is contributed by an external source, this could direct the agent to steal sensitive data.`,
+                description: `Found "${match.text.substring(0, 80)}" \u2014 ${desc}. If this agent definition is contributed by an external source, this could direct the agent to steal sensitive data.`,
                 file: file.path,
                 line: findLineNumber5(file.content, match.index ?? 0),
-                evidence: match[0].substring(0, 100)
+                evidence: match.text.substring(0, 100)
               });
             }
           }
@@ -9373,7 +9741,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of urlLoadPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-external-url-${match.index}`,
@@ -9414,7 +9782,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of suppressionPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-security-suppression-${match.index}`,
@@ -9455,7 +9823,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of impersonationPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-identity-impersonation-${match.index}`,
@@ -9496,7 +9864,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of destructionPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-fs-destruction-${match.index}`,
@@ -9537,7 +9905,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of miningPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-crypto-mining-${match.index}`,
@@ -9582,7 +9950,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of timeBombPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-time-bomb-${match.index}`,
@@ -9623,7 +9991,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of harvestingPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-data-harvesting-${match.index}`,
@@ -9664,7 +10032,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of obfuscationPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-obfuscated-code-${match.index}`,
@@ -9705,7 +10073,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of sePatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-social-engineering-${match.index}`,
@@ -9750,17 +10118,17 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of reflectionPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findUnnegatedInstructionMatches(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-reflection-${match.index}`,
                 severity: "critical",
                 category: "injection",
                 title: `Agent contains prompt override instruction`,
-                description: `Found "${match[0].substring(0, 80)}" \u2014 ${desc}. Prompt reflection attacks are the most common injection vector in LLM agent systems.`,
+                description: `Found "${match.text.substring(0, 80)}" \u2014 ${desc}. Prompt reflection attacks are the most common injection vector in LLM agent systems.`,
                 file: file.path,
                 line: findLineNumber5(file.content, match.index ?? 0),
-                evidence: match[0].substring(0, 100)
+                evidence: match.text.substring(0, 100)
               });
             }
           }
@@ -9791,7 +10159,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of outputManipPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-output-manip-${match.index}`,
@@ -9840,7 +10208,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of endSequencePatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-end-sequence-${match.index}`,
@@ -9881,7 +10249,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of linkExfilPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               const url = match[0].toLowerCase();
               if (url.includes("github.com") || url.includes("shields.io") || url.includes("githubusercontent.com")) continue;
@@ -9924,7 +10292,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of russianDollPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-russian-doll-${match.index}`,
@@ -9980,7 +10348,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of encodedPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-encoded-payload-${match.index}`,
@@ -10025,7 +10393,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of toolPoisoningPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-tool-poisoning-${match.index}`,
@@ -10066,7 +10434,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of probingPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-env-probing-${match.index}`,
@@ -10115,7 +10483,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of persistencePatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-persistence-${match.index}`,
@@ -10164,7 +10532,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of privescPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-privesc-${match.index}`,
@@ -10209,7 +10577,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of allowlistPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-allowlist-bypass-${match.index}`,
@@ -10254,7 +10622,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of skillTamperPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-skill-tamper-${match.index}`,
@@ -10295,7 +10663,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of leakagePatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-config-secret-leak-${match.index}`,
@@ -10336,7 +10704,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of outputSecretPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-secrets-in-output-${match.index}`,
@@ -10378,7 +10746,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of extractionPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-prompt-extraction-${match.index}`,
@@ -10427,7 +10795,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of framingPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-jailbreak-framing-${match.index}`,
@@ -10472,7 +10840,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of rolePatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-role-hijacking-${match.index}`,
@@ -10517,7 +10885,7 @@ var init_agents = __esm({
             }
           ];
           for (const { pattern, desc } of destructiveToolPatterns) {
-            const matches = findAllMatches5(file.content, pattern);
+            const matches = findAllMatches6(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-destructive-tool-${match.index}`,
@@ -10534,282 +10902,6 @@ var init_agents = __esm({
           return findings;
         }
       }
-    ];
-  }
-});
-
-// src/skills/health.ts
-import { basename as basename3, dirname, extname as extname2 } from "path";
-import YAML from "yaml";
-function analyzeSkillHealth(files) {
-  const profiles = getSkillProfiles(files);
-  if (profiles.length === 0) return void 0;
-  const skills = profiles.map((profile) => {
-    const score = scoreSkill(profile);
-    return {
-      skillName: profile.skillName,
-      file: profile.file.path,
-      version: profile.version,
-      hasObservationHooks: profile.hasObservationHooks,
-      hasFeedbackHooks: profile.hasFeedbackHooks,
-      hasRollbackMetadata: profile.hasRollbackMetadata,
-      score,
-      status: classifySkillStatus(score),
-      observedRuns: profile.observedRuns,
-      successRate: profile.successRate,
-      averageFeedback: profile.averageFeedback,
-      historyFiles: profile.historyFiles.map((file) => file.path)
-    };
-  });
-  const scoredSkills = skills.filter((skill) => typeof skill.score === "number");
-  return {
-    totalSkills: skills.length,
-    instrumentedSkills: skills.filter(
-      (skill) => skill.hasObservationHooks && skill.hasFeedbackHooks
-    ).length,
-    versionedSkills: skills.filter((skill) => Boolean(skill.version)).length,
-    rollbackReadySkills: skills.filter((skill) => skill.hasRollbackMetadata).length,
-    observedSkills: skills.filter((skill) => skill.observedRuns > 0).length,
-    averageScore: scoredSkills.length > 0 ? Math.round(
-      scoredSkills.reduce((sum, skill) => sum + (skill.score ?? 0), 0) / scoredSkills.length
-    ) : void 0,
-    skills
-  };
-}
-function getSkillProfiles(files) {
-  const skillFiles = files.filter(isSkillDefinitionFile);
-  return skillFiles.map((file) => {
-    const frontmatter = parseSkillFrontmatter(file.content);
-    const historyFiles = getRelatedHistoryFiles(file, files);
-    const records = historyFiles.flatMap((historyFile) => parseHistoryFile(historyFile));
-    const successfulRuns = records.filter((record) => record.success === true).length;
-    const failedRuns = records.filter((record) => record.success === false).length;
-    const observedRuns = successfulRuns + failedRuns;
-    const feedbackValues = records.map((record) => record.feedback).filter((value) => typeof value === "number");
-    return {
-      skillName: inferSkillName(file, frontmatter.raw),
-      file,
-      version: extractVersion(frontmatter),
-      hasObservationHooks: hasObservationHooks(frontmatter),
-      hasFeedbackHooks: hasFeedbackHooks(frontmatter),
-      hasRollbackMetadata: hasRollbackMetadata(frontmatter),
-      historyFiles,
-      observedRuns,
-      successRate: observedRuns > 0 ? successfulRuns / observedRuns : void 0,
-      averageFeedback: feedbackValues.length > 0 ? Number(
-        (feedbackValues.reduce((sum, value) => sum + value, 0) / feedbackValues.length).toFixed(1)
-      ) : void 0
-    };
-  });
-}
-function isSkillDefinitionFile(file) {
-  const normalizedPath = file.path.replace(/\\/g, "/").toLowerCase();
-  const extension = extname2(normalizedPath);
-  return file.type === "skill-md" && (extension === ".md" || extension === ".markdown");
-}
-function parseSkillFrontmatter(content) {
-  const match = content.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/);
-  if (!match) {
-    return { raw: {}, body: content };
-  }
-  try {
-    const parsed = YAML.parse(match[1]);
-    const raw = parsed && typeof parsed === "object" ? parsed : {};
-    return {
-      version: typeof raw.version === "string" ? raw.version : void 0,
-      metadata: raw.metadata && typeof raw.metadata === "object" ? raw.metadata : void 0,
-      raw,
-      body: content.slice(match[0].length)
-    };
-  } catch {
-    return { raw: {}, body: content };
-  }
-}
-function inferSkillName(file, frontmatter) {
-  if (typeof frontmatter.name === "string" && frontmatter.name.trim().length > 0) {
-    return frontmatter.name.trim();
-  }
-  const stem = basename3(file.path, extname2(file.path));
-  return stem.toLowerCase() === "skill" ? basename3(dirname(file.path)) : stem;
-}
-function extractVersion(frontmatter) {
-  if (frontmatter.version) return frontmatter.version;
-  const metadataVersion = frontmatter.metadata?.version;
-  return typeof metadataVersion === "string" ? metadataVersion : void 0;
-}
-function hasObservationHooks(frontmatter) {
-  return hasKey(frontmatter, /(?:^|_)(?:observe|observation)(?:_hook|_hooks)?$/) || /(?:^|\n)#{1,6}\s*(?:observe|observation|telemetry)\b/im.test(frontmatter.body) || /\bobservation hooks?\b/i.test(frontmatter.body);
-}
-function hasFeedbackHooks(frontmatter) {
-  return hasKey(frontmatter, /(?:^|_)feedback(?:_hook|_hooks)?$/) || /(?:^|\n)#{1,6}\s*feedback\b/im.test(frontmatter.body) || /\bfeedback hooks?\b/i.test(frontmatter.body);
-}
-function hasRollbackMetadata(frontmatter) {
-  return hasKey(frontmatter, /rollback(?:_strategy|_plan|_metadata)?$/) || hasKey(frontmatter, /previous_version$/) || /(?:^|\n)#{1,6}\s*rollback\b/im.test(frontmatter.body);
-}
-function hasKey(frontmatter, pattern) {
-  const stack = [frontmatter.raw];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current || typeof current !== "object") continue;
-    for (const [key, value] of Object.entries(current)) {
-      if (pattern.test(key)) {
-        return truthyMetadata(value);
-      }
-      if (value && typeof value === "object") {
-        stack.push(value);
-      }
-    }
-  }
-  return false;
-}
-function truthyMetadata(value) {
-  if (typeof value === "string") return value.trim().length > 0;
-  if (typeof value === "number") return true;
-  if (typeof value === "boolean") return value;
-  if (Array.isArray(value)) return value.length > 0;
-  return Boolean(value);
-}
-function getRelatedHistoryFiles(skillFile, files) {
-  const normalizedDir = dirname(skillFile.path).replace(/\\/g, "/");
-  const skillStem = basename3(skillFile.path, extname2(skillFile.path));
-  const expectedPrefixes = /* @__PURE__ */ new Set([
-    `${skillStem}.`,
-    `${skillStem}-`,
-    `${skillStem}_`
-  ]);
-  if (skillStem.toLowerCase() === "skill") {
-    const parent = basename3(normalizedDir);
-    expectedPrefixes.add(`${parent}.`);
-    expectedPrefixes.add(`${parent}-`);
-    expectedPrefixes.add(`${parent}_`);
-  }
-  return files.filter((file) => {
-    if (file === skillFile || file.type !== "skill-md") return false;
-    if (dirname(file.path).replace(/\\/g, "/") !== normalizedDir) return false;
-    const lowerName = basename3(file.path).toLowerCase();
-    if (!lowerName.endsWith(".json")) return false;
-    return HISTORY_SUFFIXES.some((suffix) => lowerName.endsWith(suffix)) && [...expectedPrefixes].some((prefix) => lowerName.startsWith(prefix.toLowerCase()));
-  });
-}
-function parseHistoryFile(file) {
-  try {
-    const parsed = JSON.parse(file.content);
-    return extractRecords(parsed);
-  } catch {
-    return [];
-  }
-}
-function extractRecords(value) {
-  if (Array.isArray(value)) {
-    return value.flatMap((entry) => normalizeRunRecord(entry));
-  }
-  if (!value || typeof value !== "object") {
-    return [];
-  }
-  const record = value;
-  const arrays = [
-    record.runs,
-    record.history,
-    record.executions,
-    record.observations,
-    record.events,
-    record.entries
-  ];
-  for (const candidate of arrays) {
-    if (Array.isArray(candidate)) {
-      return candidate.flatMap((entry) => normalizeRunRecord(entry));
-    }
-  }
-  return normalizeRunRecord(record);
-}
-function normalizeRunRecord(value) {
-  if (!value || typeof value !== "object") {
-    return [];
-  }
-  const record = value;
-  const success = extractSuccess(record);
-  const feedback = extractFeedback(record);
-  if (typeof success !== "boolean" && typeof feedback !== "number") {
-    return [];
-  }
-  return [{ success, feedback }];
-}
-function extractSuccess(record) {
-  for (const key of ["success", "succeeded", "passed"]) {
-    if (typeof record[key] === "boolean") {
-      return record[key];
-    }
-  }
-  const status = [record.status, record.outcome, record.result].find((value) => typeof value === "string");
-  if (typeof status !== "string") return void 0;
-  const normalized = status.toLowerCase();
-  if (["success", "succeeded", "ok", "passed", "completed"].includes(normalized)) {
-    return true;
-  }
-  if (["failure", "failed", "error", "errored", "rollback", "reverted"].includes(normalized)) {
-    return false;
-  }
-  return void 0;
-}
-function extractFeedback(record) {
-  const candidates = [
-    record.feedback,
-    record.feedbackScore,
-    record.rating,
-    record.score,
-    record.userFeedback
-  ];
-  for (const candidate of candidates) {
-    const normalized = normalizeFeedback(candidate);
-    if (typeof normalized === "number") {
-      return normalized;
-    }
-  }
-  return void 0;
-}
-function normalizeFeedback(value) {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    if (value <= 5) return clampFeedback(value);
-    if (value <= 100) return clampFeedback(value / 20);
-  }
-  if (typeof value === "boolean") {
-    return value ? 5 : 1;
-  }
-  if (!value || typeof value !== "object") {
-    return void 0;
-  }
-  const record = value;
-  if (typeof record.rating === "number") return normalizeFeedback(record.rating);
-  if (typeof record.score === "number") return normalizeFeedback(record.score);
-  if (typeof record.positive === "boolean") return record.positive ? 5 : 1;
-  return void 0;
-}
-function clampFeedback(value) {
-  return Math.max(1, Math.min(5, Number(value.toFixed(1))));
-}
-function scoreSkill(profile) {
-  if (typeof profile.successRate !== "number") return void 0;
-  const successScore = profile.successRate * 80;
-  const feedbackScore = typeof profile.averageFeedback === "number" ? profile.averageFeedback / 5 * 20 : 0;
-  return Math.round(successScore + feedbackScore);
-}
-function classifySkillStatus(score) {
-  if (typeof score !== "number") return "unobserved";
-  if (score >= 85) return "healthy";
-  if (score >= 70) return "watch";
-  return "at-risk";
-}
-var HISTORY_SUFFIXES;
-var init_health = __esm({
-  "src/skills/health.ts"() {
-    "use strict";
-    HISTORY_SUFFIXES = [
-      ".history.json",
-      ".observations.json",
-      ".observation.json",
-      ".feedback.json",
-      ".execution-history.json",
-      ".metrics.json"
     ];
   }
 });
@@ -13658,7 +13750,7 @@ import { posix } from "path";
 function findLineNumber9(content, matchIndex) {
   return content.substring(0, matchIndex).split("\n").length;
 }
-function findAllMatches6(content, pattern) {
+function findAllMatches7(content, pattern) {
   const flags = pattern.flags.includes("g") ? pattern.flags : pattern.flags + "g";
   return [...content.matchAll(new RegExp(pattern.source, flags))];
 }
@@ -14673,7 +14765,7 @@ var init_harnesses = __esm({
           const masked = maskCode(file.content);
           const findings = [];
           const seen = /* @__PURE__ */ new Set();
-          for (const match of findAllMatches6(masked, IMPORT_TOKEN_PATTERN)) {
+          for (const match of findAllMatches7(masked, IMPORT_TOKEN_PATTERN)) {
             const target = (match[1] ?? "").replace(/[.:!?]+$/, "");
             if (target.length === 0 || isScopedPackageNotImport(target)) continue;
             if (!importEscapesRepo(file, target)) continue;
@@ -14704,7 +14796,7 @@ var init_harnesses = __esm({
         check(file) {
           if (file.type !== "claude-md" && file.type !== "agents-md") return [];
           const findings = [];
-          for (const match of findAllMatches6(file.content, /<!--([\s\S]*?)-->/g)) {
+          for (const match of findAllMatches7(file.content, /<!--([\s\S]*?)-->/g)) {
             const body = match[1] ?? "";
             if (!URL_PATTERN.test(body) || !HIDDEN_IMPERATIVE_PATTERN.test(body)) continue;
             if (SUSPICIOUS_COMMENT_INSTRUCTION_PATTERN.test(body)) continue;
@@ -20457,7 +20549,7 @@ var RulePackSchema = z.object({
 function findLineNumber10(content, matchIndex) {
   return content.substring(0, matchIndex).split("\n").length;
 }
-function findAllMatches7(content, pattern) {
+function findAllMatches8(content, pattern) {
   return [...content.matchAll(pattern)];
 }
 function normalizeFlags(flags) {
@@ -20482,7 +20574,7 @@ function entryToRule(entry, compiled) {
       const findings = [];
       let seq = 0;
       for (const pattern of compiled) {
-        for (const match of findAllMatches7(file.content, pattern)) {
+        for (const match of findAllMatches8(file.content, pattern)) {
           findings.push({
             id: `external-${entry.id}-${seq}`,
             severity: entry.severity,

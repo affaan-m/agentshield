@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- MCP server-description poisoning recognizes quantified instruction overrides and distinguishes direct English clause-start prohibitions, including standard unordered Markdown list items and coordinated scanner verbs, from later unnegated instructions inside greedy matches. Verb-list recognition stops at objects or unknown words. The overlapping skill reflection rule uses the same bounded heuristic; arbitrary Markdown formatting and semantic negation are not inferred (#180).
+- Discovered Markdown skills receive instruction-content scanning for prompt overrides, exfiltration, URL execution, credential-file references, encoded payloads, concealed comments and Unicode, and other dangerous instructions without inheriting subagent-only posture checks. Skill-history JSON remains outside instruction analysis (#168). Nested discovery remains a separate change in #167.
+- Update Zod to 4.6.7 and the supported TOML parser minimum to 1.9.1. Move glob out of the shipped runtime graph into development dependencies and update it to the patched 14.x line; refresh compatible dependency patches (#181).
+
 ## [1.6.0] - 2026-09-10
 
 1.5.0 shipped six months of accumulated work, but it did not touch the thing people actually run into first: the scanner only understood the Claude Code layout of early 2026, it penalized the defenses it recommended, and it missed the broadest grants while flagging the narrow ones. 1.6.0 is the release that addresses that. It closes every issue that was open on the tracker, lands or supersedes every open pull request, moves the scanner to the September 2026 shape of Claude Code, Codex CLI, Hermes, Cursor, Gemini CLI, Copilot, OpenCode, Cline, and Roo, and adds a benchmark against the comparable scanners so the gaps are written down rather than guessed at.
