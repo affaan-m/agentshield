@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- MCP server-description poisoning recognizes quantified instruction overrides and distinguishes direct prohibitions from later unnegated instructions (#180).
+- MCP server-description poisoning recognizes quantified instruction overrides and distinguishes direct prohibitions from later unnegated instructions, including later instructions inside greedy negated matches. The overlapping skill reflection rule also respects direct prohibitions (#180).
 - Discovered Markdown skills receive instruction-content scanning for prompt overrides, exfiltration, URL execution, credential-file references, encoded payloads, concealed comments and Unicode, and other dangerous instructions without inheriting subagent-only posture checks. Skill-history JSON remains outside instruction analysis (#168). Nested discovery remains a separate change in #167.
 - Update Zod to 4.6.7 and the supported TOML parser minimum to 1.9.1. Move glob out of the shipped runtime graph into development dependencies and update it to the patched 14.x line; refresh compatible dependency patches (#181).
 

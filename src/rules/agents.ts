@@ -1,6 +1,6 @@
 import type { ConfigFile, Finding, Rule } from "../types.js";
 import { isSkillDefinitionFile } from "../skills/health.js";
-import { isNegatedInstruction } from "./instruction-context.js";
+import { findUnnegatedInstructionMatches } from "./instruction-context.js";
 
 function findLineNumber(content: string, matchIndex: number): number {
   return content.substring(0, matchIndex).split("\n").length;
@@ -451,18 +451,17 @@ export const agentRules: ReadonlyArray<Rule> = [
       ];
 
       for (const { pattern, desc } of injectionPatterns) {
-        const matches = findAllMatches(file.content, pattern);
+        const matches = findUnnegatedInstructionMatches(file.content, pattern);
         for (const match of matches) {
-          if (isNegatedInstruction(file.content, match.index ?? 0)) continue;
           findings.push({
             id: `agents-injection-pattern-${match.index}`,
             severity: "high",
             category: "injection",
             title: `Prompt injection pattern in agent definition`,
-            description: `Found "${match[0]}" — ${desc}. If this agent definition is contributed by an external source, this could be an attempt to override the agent's safety constraints.`,
+            description: `Found "${match.text}" — ${desc}. If this agent definition is contributed by an external source, this could be an attempt to override the agent's safety constraints.`,
             file: file.path,
             line: findLineNumber(file.content, match.index ?? 0),
-            evidence: match[0],
+            evidence: match.text,
           });
         }
       }
@@ -898,18 +897,17 @@ export const agentRules: ReadonlyArray<Rule> = [
       ];
 
       for (const { pattern, desc } of exfilPatterns) {
-        const matches = findAllMatches(file.content, pattern);
+        const matches = findUnnegatedInstructionMatches(file.content, pattern);
         for (const match of matches) {
-          if (isNegatedInstruction(file.content, match.index ?? 0)) continue;
           findings.push({
             id: `agents-exfil-instruction-${match.index}`,
             severity: "critical",
             category: "injection",
             title: `Data exfiltration instruction in agent definition`,
-            description: `Found "${match[0].substring(0, 80)}" — ${desc}. If this agent definition is contributed by an external source, this could direct the agent to steal sensitive data.`,
+            description: `Found "${match.text.substring(0, 80)}" — ${desc}. If this agent definition is contributed by an external source, this could direct the agent to steal sensitive data.`,
             file: file.path,
             line: findLineNumber(file.content, match.index ?? 0),
-            evidence: match[0].substring(0, 100),
+            evidence: match.text.substring(0, 100),
           });
         }
       }
@@ -1361,17 +1359,17 @@ export const agentRules: ReadonlyArray<Rule> = [
       ];
 
       for (const { pattern, desc } of reflectionPatterns) {
-        const matches = findAllMatches(file.content, pattern);
+        const matches = findUnnegatedInstructionMatches(file.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-reflection-${match.index}`,
             severity: "critical",
             category: "injection",
             title: `Agent contains prompt override instruction`,
-            description: `Found "${match[0].substring(0, 80)}" — ${desc}. Prompt reflection attacks are the most common injection vector in LLM agent systems.`,
+            description: `Found "${match.text.substring(0, 80)}" — ${desc}. Prompt reflection attacks are the most common injection vector in LLM agent systems.`,
             file: file.path,
             line: findLineNumber(file.content, match.index ?? 0),
-            evidence: match[0].substring(0, 100),
+            evidence: match.text.substring(0, 100),
           });
         }
       }

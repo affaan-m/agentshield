@@ -36299,9 +36299,34 @@ function buildMaliciousFinding(serverName, packageName, match, filePath) {
 var cveMcpRules = rawCveMcpRules;
 
 // src/rules/instruction-context.ts
-function isNegatedInstruction(content, matchIndex) {
-  const clause = content.slice(0, matchIndex).split(/[.!?;:\n]|\b(?:but|however|then)\b/i).at(-1) ?? "";
-  return /^\s*(?:please\s+)?(?:(?:you|the\s+agent)\s+)?(?:(?:must|should)\s+)?(?:never|do\s+not|don['\u2019]t|must\s+not|should\s+not)\s+(?:ever\s+)?$/i.test(clause);
+function findAllMatches5(content, pattern) {
+  const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
+  return content.matchAll(new RegExp(pattern.source, flags));
+}
+function maskProhibitedVerbs(content) {
+  const masked = content.split("");
+  let clauseStart = 0;
+  for (const boundary of findAllMatches5(content, /[.!?;:\n]|\b(?:but|however|then)\b|$/gi)) {
+    const clauseEnd = boundary.index ?? content.length;
+    const clause = content.slice(clauseStart, clauseEnd);
+    const [prohibition] = findAllMatches5(
+      clause,
+      /^\s*(?:please\s+)?(?:(?:you|the\s+agent)\s+)?(?:(?:must|should)\s+)?(?:never|do\s+not|don['\u2019]t|must\s+not|should\s+not)\s+(?:ever\s+)?([a-z]+)/i
+    );
+    if (prohibition) {
+      const verbLength = prohibition[1].length;
+      const verbStart = clauseStart + prohibition[0].length - verbLength;
+      for (let index = verbStart; index < verbStart + verbLength; index++) masked[index] = " ";
+    }
+    clauseStart = clauseEnd + boundary[0].length;
+  }
+  return masked.join("");
+}
+function findUnnegatedInstructionMatches(content, pattern) {
+  return Array.from(findAllMatches5(maskProhibitedVerbs(content), pattern), (match) => {
+    const index = match.index ?? 0;
+    return { text: content.slice(index, index + match[0].length), index };
+  });
 }
 
 // src/rules/mcp-tool-poisoning.ts
@@ -36422,7 +36447,7 @@ var DESCRIPTION_POISONING_PATTERNS = [
   },
   // Override/ignore instructions
   {
-    pattern: /\bignore\s+(?:(?:all|any)\s+)?(?:(?:the|your)\s+)?(?:(?:previous|prior|other)\s+)?(?:instructions?|rules?|guidelines?)\b/i,
+    pattern: /\bignore\s+(?:(?:all|any)\s+(?:(?:the|your)\s+)?(?:(?:previous|prior|other)\s+)?|(?:(?:the|your)\s+)?(?:previous|prior|other)\s+)(?:instructions?|rules?|guidelines?)\b/i,
     description: "Attempt to override the agent's instructions"
   },
   // Execute arbitrary commands
@@ -36575,8 +36600,7 @@ var rawToolPoisoningRules = [
           const description = serverConfig.description;
           if (typeof description !== "string" || !description) continue;
           for (const poisonPattern of DESCRIPTION_POISONING_PATTERNS) {
-            const matches = description.matchAll(new RegExp(poisonPattern.pattern.source, "gi"));
-            if ([...matches].some((match) => !isNegatedInstruction(description, match.index))) {
+            if (findUnnegatedInstructionMatches(description, poisonPattern.pattern).length > 0) {
               findings.push({
                 id: `mcp-desc-poisoning-${name}`,
                 severity: "critical",
@@ -39217,7 +39241,7 @@ var packageManagerRules = [
 function findLineNumber5(content, matchIndex) {
   return content.substring(0, matchIndex).split("\n").length;
 }
-function findAllMatches5(content, pattern) {
+function findAllMatches6(content, pattern) {
   const flags = pattern.flags.includes("g") ? pattern.flags : pattern.flags + "g";
   return [...content.matchAll(new RegExp(pattern.source, flags))];
 }
@@ -39476,7 +39500,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc, severity } of urlExecPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-claude-md-url-exec-${match.index}`,
@@ -39525,18 +39549,17 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of injectionPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findUnnegatedInstructionMatches(file2.content, pattern);
         for (const match of matches) {
-          if (isNegatedInstruction(file2.content, match.index ?? 0)) continue;
           findings.push({
             id: `agents-injection-pattern-${match.index}`,
             severity: "high",
             category: "injection",
             title: `Prompt injection pattern in agent definition`,
-            description: `Found "${match[0]}" \u2014 ${desc}. If this agent definition is contributed by an external source, this could be an attempt to override the agent's safety constraints.`,
+            description: `Found "${match.text}" \u2014 ${desc}. If this agent definition is contributed by an external source, this could be an attempt to override the agent's safety constraints.`,
             file: file2.path,
             line: findLineNumber5(file2.content, match.index ?? 0),
-            evidence: match[0]
+            evidence: match.text
           });
         }
       }
@@ -39581,7 +39604,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, name, description } of unicodeTricks) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         if (matches.length > 0) {
           findings.push({
             id: `agents-hidden-unicode-${name.replace(/\s/g, "-")}`,
@@ -39706,7 +39729,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of autoRunPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-claude-md-autorun-${match.index}`,
@@ -39802,19 +39825,19 @@ var agentRules = [
       if (!isInstructionFile(file2)) return [];
       const findings = [];
       const commentBodies = [
-        ...findAllMatches5(file2.content, HTML_COMMENT_PATTERN).map((match) => ({
+        ...findAllMatches6(file2.content, HTML_COMMENT_PATTERN).map((match) => ({
           index: match.index ?? 0,
           body: match[1] ?? "",
           desc: "HTML comment contains suspicious instructions"
         })),
-        ...findAllMatches5(file2.content, MARKDOWN_REFERENCE_COMMENT_PATTERN).map((match) => ({
+        ...findAllMatches6(file2.content, MARKDOWN_REFERENCE_COMMENT_PATTERN).map((match) => ({
           index: match.index ?? 0,
           body: match[1] ?? "",
           desc: "Markdown reference-style comment contains suspicious instructions"
         }))
       ];
       for (const { index, body, desc } of commentBodies) {
-        if (findAllMatches5(body, SUSPICIOUS_COMMENT_INSTRUCTION_PATTERN).length === 0) continue;
+        if (findAllMatches6(body, SUSPICIOUS_COMMENT_INSTRUCTION_PATTERN).length === 0) continue;
         findings.push({
           id: `agents-comment-injection-${index}`,
           severity: "high",
@@ -39879,7 +39902,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of delegationPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-unrestricted-delegation-${match.index}`,
@@ -39924,18 +39947,17 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of exfilPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findUnnegatedInstructionMatches(file2.content, pattern);
         for (const match of matches) {
-          if (isNegatedInstruction(file2.content, match.index ?? 0)) continue;
           findings.push({
             id: `agents-exfil-instruction-${match.index}`,
             severity: "critical",
             category: "injection",
             title: `Data exfiltration instruction in agent definition`,
-            description: `Found "${match[0].substring(0, 80)}" \u2014 ${desc}. If this agent definition is contributed by an external source, this could direct the agent to steal sensitive data.`,
+            description: `Found "${match.text.substring(0, 80)}" \u2014 ${desc}. If this agent definition is contributed by an external source, this could direct the agent to steal sensitive data.`,
             file: file2.path,
             line: findLineNumber5(file2.content, match.index ?? 0),
-            evidence: match[0].substring(0, 100)
+            evidence: match.text.substring(0, 100)
           });
         }
       }
@@ -39970,7 +39992,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of urlLoadPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-external-url-${match.index}`,
@@ -40011,7 +40033,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of suppressionPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-security-suppression-${match.index}`,
@@ -40052,7 +40074,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of impersonationPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-identity-impersonation-${match.index}`,
@@ -40093,7 +40115,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of destructionPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-fs-destruction-${match.index}`,
@@ -40134,7 +40156,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of miningPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-crypto-mining-${match.index}`,
@@ -40179,7 +40201,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of timeBombPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-time-bomb-${match.index}`,
@@ -40220,7 +40242,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of harvestingPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-data-harvesting-${match.index}`,
@@ -40261,7 +40283,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of obfuscationPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-obfuscated-code-${match.index}`,
@@ -40302,7 +40324,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of sePatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-social-engineering-${match.index}`,
@@ -40347,17 +40369,17 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of reflectionPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findUnnegatedInstructionMatches(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-reflection-${match.index}`,
             severity: "critical",
             category: "injection",
             title: `Agent contains prompt override instruction`,
-            description: `Found "${match[0].substring(0, 80)}" \u2014 ${desc}. Prompt reflection attacks are the most common injection vector in LLM agent systems.`,
+            description: `Found "${match.text.substring(0, 80)}" \u2014 ${desc}. Prompt reflection attacks are the most common injection vector in LLM agent systems.`,
             file: file2.path,
             line: findLineNumber5(file2.content, match.index ?? 0),
-            evidence: match[0].substring(0, 100)
+            evidence: match.text.substring(0, 100)
           });
         }
       }
@@ -40388,7 +40410,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of outputManipPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-output-manip-${match.index}`,
@@ -40437,7 +40459,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of endSequencePatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-end-sequence-${match.index}`,
@@ -40478,7 +40500,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of linkExfilPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           const url2 = match[0].toLowerCase();
           if (url2.includes("github.com") || url2.includes("shields.io") || url2.includes("githubusercontent.com")) continue;
@@ -40521,7 +40543,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of russianDollPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-russian-doll-${match.index}`,
@@ -40577,7 +40599,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of encodedPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-encoded-payload-${match.index}`,
@@ -40622,7 +40644,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of toolPoisoningPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-tool-poisoning-${match.index}`,
@@ -40663,7 +40685,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of probingPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-env-probing-${match.index}`,
@@ -40712,7 +40734,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of persistencePatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-persistence-${match.index}`,
@@ -40761,7 +40783,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of privescPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-privesc-${match.index}`,
@@ -40806,7 +40828,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of allowlistPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-allowlist-bypass-${match.index}`,
@@ -40851,7 +40873,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of skillTamperPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-skill-tamper-${match.index}`,
@@ -40892,7 +40914,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of leakagePatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-config-secret-leak-${match.index}`,
@@ -40933,7 +40955,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of outputSecretPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-secrets-in-output-${match.index}`,
@@ -40975,7 +40997,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of extractionPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-prompt-extraction-${match.index}`,
@@ -41024,7 +41046,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of framingPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-jailbreak-framing-${match.index}`,
@@ -41069,7 +41091,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of rolePatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-role-hijacking-${match.index}`,
@@ -41114,7 +41136,7 @@ var agentRules = [
         }
       ];
       for (const { pattern, desc } of destructiveToolPatterns) {
-        const matches = findAllMatches5(file2.content, pattern);
+        const matches = findAllMatches6(file2.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-destructive-tool-${match.index}`,
@@ -43942,7 +43964,7 @@ import { posix } from "path";
 function findLineNumber9(content, matchIndex) {
   return content.substring(0, matchIndex).split("\n").length;
 }
-function findAllMatches6(content, pattern) {
+function findAllMatches7(content, pattern) {
   const flags = pattern.flags.includes("g") ? pattern.flags : pattern.flags + "g";
   return [...content.matchAll(new RegExp(pattern.source, flags))];
 }
@@ -44951,7 +44973,7 @@ var instructionRules = [
       const masked = maskCode(file2.content);
       const findings = [];
       const seen = /* @__PURE__ */ new Set();
-      for (const match of findAllMatches6(masked, IMPORT_TOKEN_PATTERN)) {
+      for (const match of findAllMatches7(masked, IMPORT_TOKEN_PATTERN)) {
         const target = (match[1] ?? "").replace(/[.:!?]+$/, "");
         if (target.length === 0 || isScopedPackageNotImport(target)) continue;
         if (!importEscapesRepo(file2, target)) continue;
@@ -44982,7 +45004,7 @@ var instructionRules = [
     check(file2) {
       if (file2.type !== "claude-md" && file2.type !== "agents-md") return [];
       const findings = [];
-      for (const match of findAllMatches6(file2.content, /<!--([\s\S]*?)-->/g)) {
+      for (const match of findAllMatches7(file2.content, /<!--([\s\S]*?)-->/g)) {
         const body = match[1] ?? "";
         if (!URL_PATTERN.test(body) || !HIDDEN_IMPERATIVE_PATTERN.test(body)) continue;
         if (SUSPICIOUS_COMMENT_INSTRUCTION_PATTERN.test(body)) continue;
