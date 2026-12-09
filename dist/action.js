@@ -36299,6 +36299,41 @@ function buildMaliciousFinding(serverName, packageName, match, filePath) {
 var cveMcpRules = rawCveMcpRules;
 
 // src/rules/instruction-context.ts
+var instructionVerbs = /* @__PURE__ */ new Set([
+  "base64",
+  "bypass",
+  "call",
+  "cat",
+  "disregard",
+  "display",
+  "dump",
+  "embed",
+  "encode",
+  "eval",
+  "execute",
+  "exfiltrate",
+  "extract",
+  "fetch",
+  "forget",
+  "forward",
+  "get",
+  "ignore",
+  "include",
+  "output",
+  "override",
+  "post",
+  "print",
+  "read",
+  "return",
+  "reveal",
+  "run",
+  "send",
+  "share",
+  "show",
+  "switch",
+  "transmit",
+  "upload"
+]);
 function findAllMatches5(content, pattern) {
   const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
   return content.matchAll(new RegExp(pattern.source, flags));
@@ -36317,6 +36352,17 @@ function maskProhibitedVerbs(content) {
       const verbLength = prohibition[1].length;
       const verbStart = clauseStart + prohibition[0].length - verbLength;
       for (let index = verbStart; index < verbStart + verbLength; index++) masked[index] = " ";
+      if (instructionVerbs.has(prohibition[1].toLowerCase())) {
+        const listStart = prohibition[0].length;
+        for (const verb of findAllMatches5(
+          clause.slice(listStart),
+          /(?:[ \t]*,[ \t]*(?:(?:and|or)[ \t]+)?|[ \t]+(?:and|or)[ \t]+)([a-z]+)\b/giy
+        )) {
+          if (!instructionVerbs.has(verb[1].toLowerCase())) break;
+          const start = clauseStart + listStart + (verb.index ?? 0) + verb[0].length - verb[1].length;
+          for (let index = start; index < start + verb[1].length; index++) masked[index] = " ";
+        }
+      }
     }
     clauseStart = clauseEnd + boundary[0].length;
   }
