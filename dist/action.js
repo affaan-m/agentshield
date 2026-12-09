@@ -36346,7 +36346,7 @@ function maskProhibitedVerbs(content) {
     const clause = content.slice(clauseStart, clauseEnd);
     const [prohibition] = findAllMatches5(
       clause,
-      /^\s*(?:[-*+][ \t]+)?(?:please\s+)?(?:(?:you|the\s+agent)\s+)?(?:(?:must|should)\s+)?(?:never|do\s+not|don['\u2019]t|must\s+not|should\s+not)\s+(?:ever\s+)?([a-z]+)/i
+      /^\s*(?:[-*+][ \t]+)?(?:please\s+)?(?:(?:you|the\s+agent)\s+)?(?:(?:must|should)\s+)?(?:never|do\s+not|don['\u2019]t|must\s+not|should\s+not)\s+(?:ever\s+)?([a-z][a-z0-9]*)\b/i
     );
     if (prohibition) {
       const verbLength = prohibition[1].length;
@@ -36356,7 +36356,7 @@ function maskProhibitedVerbs(content) {
         const listStart = prohibition[0].length;
         for (const verb of findAllMatches5(
           clause.slice(listStart),
-          /(?:[ \t]*,[ \t]*(?:(?:and|or)[ \t]+)?|[ \t]+(?:and|or)[ \t]+)([a-z]+)\b/giy
+          /(?:[ \t]*,[ \t]*(?:(?:and|or)[ \t]+)?|[ \t]+(?:and|or)[ \t]+)([a-z][a-z0-9]*)\b/giy
         )) {
           if (!instructionVerbs.has(verb[1].toLowerCase())) break;
           const start = clauseStart + listStart + (verb.index ?? 0) + verb[0].length - verb[1].length;

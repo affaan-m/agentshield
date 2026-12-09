@@ -23,7 +23,7 @@ function maskProhibitedVerbs(content: string): string {
     const clauseEnd = boundary.index ?? content.length;
     const clause = content.slice(clauseStart, clauseEnd);
     const [prohibition] = findAllMatches(clause,
-      /^\s*(?:[-*+][ \t]+)?(?:please\s+)?(?:(?:you|the\s+agent)\s+)?(?:(?:must|should)\s+)?(?:never|do\s+not|don['\u2019]t|must\s+not|should\s+not)\s+(?:ever\s+)?([a-z]+)/i
+      /^\s*(?:[-*+][ \t]+)?(?:please\s+)?(?:(?:you|the\s+agent)\s+)?(?:(?:must|should)\s+)?(?:never|do\s+not|don['\u2019]t|must\s+not|should\s+not)\s+(?:ever\s+)?([a-z][a-z0-9]*)\b/i
     );
     if (prohibition) {
       const verbLength = prohibition[1].length;
@@ -33,7 +33,7 @@ function maskProhibitedVerbs(content: string): string {
         const listStart = prohibition[0].length;
         // Sticky matching cannot skip an object to reach a later directive.
         for (const verb of findAllMatches(clause.slice(listStart),
-          /(?:[ \t]*,[ \t]*(?:(?:and|or)[ \t]+)?|[ \t]+(?:and|or)[ \t]+)([a-z]+)\b/giy
+          /(?:[ \t]*,[ \t]*(?:(?:and|or)[ \t]+)?|[ \t]+(?:and|or)[ \t]+)([a-z][a-z0-9]*)\b/giy
         )) {
           if (!instructionVerbs.has(verb[1].toLowerCase())) break;
           const start = clauseStart + listStart + (verb.index ?? 0) +
