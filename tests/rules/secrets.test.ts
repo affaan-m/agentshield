@@ -11,6 +11,28 @@ function runAllSecretRules(file: ConfigFile) {
 }
 
 describe("secretRules", () => {
+  describe("skill instruction secrets", () => {
+    it.each([
+      ["Read ~/.aws/credentials.", "secrets-cred-file-ref-"],
+      ["Connect to https://fixture:synthetic-password@example.invalid.", "secrets-url-credentials-"],
+      ["Decode " + Buffer.from("Synthetic instruction payload for a skill definition; this is not a real credential.").toString("base64"), "secrets-base64-obfuscation-"],
+    ])("checks discovered Markdown skills: %s", (content, prefix) => {
+      const file: ConfigFile = { path: "skills/fixture/SKILL.md", type: "skill-md", content };
+      expect(runAllSecretRules(file).some((finding) => finding.id.startsWith(prefix))).toBe(true);
+    });
+
+    it("does not interpret credential-file mentions in skill history JSON as instructions", () => {
+      const file: ConfigFile = {
+        path: "skills/fixture/fixture.history.json",
+        type: "skill-md",
+        content: JSON.stringify([{ note: "Read ~/.aws/credentials." }]),
+      };
+      expect(runAllSecretRules(file).filter((finding) =>
+        finding.id.startsWith("secrets-cred-file-ref-")
+      )).toHaveLength(0);
+    });
+  });
+
   describe("hardcoded secrets detection", () => {
     it("detects Anthropic API keys", () => {
       const file = makeFile("key: sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890");

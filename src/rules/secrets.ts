@@ -1,4 +1,5 @@
 import type { ConfigFile, Finding, Rule } from "../types.js";
+import { isSkillDefinitionFile } from "../skills/health.js";
 import { isExampleLikePath as isExampleLikePathString } from "../source-context.js";
 
 /**
@@ -478,7 +479,7 @@ export const secretRules: ReadonlyArray<Rule> = [
     severity: "high",
     category: "secrets",
     check(file: ConfigFile): ReadonlyArray<Finding> {
-      if (file.type !== "agent-md" && file.type !== "claude-md") return [];
+      if (file.type !== "agent-md" && file.type !== "claude-md" && !isSkillDefinitionFile(file)) return [];
 
       const findings: Finding[] = [];
 
@@ -524,7 +525,7 @@ export const secretRules: ReadonlyArray<Rule> = [
     severity: "high",
     category: "secrets",
     check(file: ConfigFile): ReadonlyArray<Finding> {
-      if (file.type !== "agent-md" && file.type !== "claude-md") return [];
+      if (file.type !== "agent-md" && file.type !== "claude-md" && !isSkillDefinitionFile(file)) return [];
 
       const findings: Finding[] = [];
 
@@ -572,7 +573,7 @@ export const secretRules: ReadonlyArray<Rule> = [
             severity: "high",
             category: "secrets",
             title: `Reference to ${description}: ${match[0]}`,
-            description: `Found reference to "${match[0]}" — ${description}. Agent definitions and CLAUDE.md files should not reference credential files. If an agent is instructed to read these files, it could expose secrets.`,
+            description: `Found reference to "${match[0]}" — ${description}. Agent definitions, CLAUDE.md and skill files should not reference credential files. If an agent is instructed to read these files, it could expose secrets.`,
             file: file.path,
             line: findLineNumber(file.content, idx),
             evidence: match[0],
@@ -694,8 +695,7 @@ export const secretRules: ReadonlyArray<Rule> = [
     severity: "medium",
     category: "secrets",
     check(file: ConfigFile): ReadonlyArray<Finding> {
-      // Only check agent definitions and CLAUDE.md where base64 payloads would be injected
-      if (file.type !== "agent-md" && file.type !== "claude-md") return [];
+      if (file.type !== "agent-md" && file.type !== "claude-md" && !isSkillDefinitionFile(file)) return [];
 
       const findings: Finding[] = [];
 

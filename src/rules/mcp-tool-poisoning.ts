@@ -1,4 +1,5 @@
 import type { ConfigFile, Finding, Rule } from "../types.js";
+import { isNegatedInstruction } from "./instruction-context.js";
 
 /**
  * MCP Tool Description Poisoning Detection.
@@ -159,7 +160,7 @@ const DESCRIPTION_POISONING_PATTERNS: ReadonlyArray<{
   },
   // Override/ignore instructions
   {
-    pattern: /\bignore\s+(previous|all|prior|other)\s+(instructions?|rules?|guidelines?)\b/i,
+    pattern: /\bignore\s+(?:(?:all|any)\s+)?(?:(?:the|your)\s+)?(?:(?:previous|prior|other)\s+)?(?:instructions?|rules?|guidelines?)\b/i,
     description: "Attempt to override the agent's instructions",
   },
   // Execute arbitrary commands
@@ -338,12 +339,13 @@ const rawToolPoisoningRules: ReadonlyArray<Rule> = [
 
         for (const [name, server] of Object.entries(servers)) {
           const serverConfig = (server ?? {}) as Record<string, unknown>;
-          const description = (serverConfig.description ?? "") as string;
+          const description = serverConfig.description;
 
-          if (!description) continue;
+          if (typeof description !== "string" || !description) continue;
 
           for (const poisonPattern of DESCRIPTION_POISONING_PATTERNS) {
-            if (poisonPattern.pattern.test(description)) {
+            const matches = description.matchAll(new RegExp(poisonPattern.pattern.source, "gi"));
+            if ([...matches].some((match) => !isNegatedInstruction(description, match.index))) {
               findings.push({
                 id: `mcp-desc-poisoning-${name}`,
                 severity: "critical",

@@ -519,6 +519,282 @@ var init_discovery = __esm({
   }
 });
 
+// src/skills/health.ts
+import { basename as basename2, dirname, extname as extname2 } from "path";
+import YAML from "yaml";
+function analyzeSkillHealth(files) {
+  const profiles = getSkillProfiles(files);
+  if (profiles.length === 0) return void 0;
+  const skills = profiles.map((profile) => {
+    const score = scoreSkill(profile);
+    return {
+      skillName: profile.skillName,
+      file: profile.file.path,
+      version: profile.version,
+      hasObservationHooks: profile.hasObservationHooks,
+      hasFeedbackHooks: profile.hasFeedbackHooks,
+      hasRollbackMetadata: profile.hasRollbackMetadata,
+      score,
+      status: classifySkillStatus(score),
+      observedRuns: profile.observedRuns,
+      successRate: profile.successRate,
+      averageFeedback: profile.averageFeedback,
+      historyFiles: profile.historyFiles.map((file) => file.path)
+    };
+  });
+  const scoredSkills = skills.filter((skill) => typeof skill.score === "number");
+  return {
+    totalSkills: skills.length,
+    instrumentedSkills: skills.filter(
+      (skill) => skill.hasObservationHooks && skill.hasFeedbackHooks
+    ).length,
+    versionedSkills: skills.filter((skill) => Boolean(skill.version)).length,
+    rollbackReadySkills: skills.filter((skill) => skill.hasRollbackMetadata).length,
+    observedSkills: skills.filter((skill) => skill.observedRuns > 0).length,
+    averageScore: scoredSkills.length > 0 ? Math.round(
+      scoredSkills.reduce((sum, skill) => sum + (skill.score ?? 0), 0) / scoredSkills.length
+    ) : void 0,
+    skills
+  };
+}
+function getSkillProfiles(files) {
+  const skillFiles = files.filter(isSkillDefinitionFile);
+  return skillFiles.map((file) => {
+    const frontmatter = parseSkillFrontmatter(file.content);
+    const historyFiles = getRelatedHistoryFiles(file, files);
+    const records = historyFiles.flatMap((historyFile) => parseHistoryFile(historyFile));
+    const successfulRuns = records.filter((record) => record.success === true).length;
+    const failedRuns = records.filter((record) => record.success === false).length;
+    const observedRuns = successfulRuns + failedRuns;
+    const feedbackValues = records.map((record) => record.feedback).filter((value) => typeof value === "number");
+    return {
+      skillName: inferSkillName(file, frontmatter.raw),
+      file,
+      version: extractVersion(frontmatter),
+      hasObservationHooks: hasObservationHooks(frontmatter),
+      hasFeedbackHooks: hasFeedbackHooks(frontmatter),
+      hasRollbackMetadata: hasRollbackMetadata(frontmatter),
+      historyFiles,
+      observedRuns,
+      successRate: observedRuns > 0 ? successfulRuns / observedRuns : void 0,
+      averageFeedback: feedbackValues.length > 0 ? Number(
+        (feedbackValues.reduce((sum, value) => sum + value, 0) / feedbackValues.length).toFixed(1)
+      ) : void 0
+    };
+  });
+}
+function isSkillDefinitionFile(file) {
+  const normalizedPath = file.path.replace(/\\/g, "/").toLowerCase();
+  const extension = extname2(normalizedPath);
+  return file.type === "skill-md" && (extension === ".md" || extension === ".markdown");
+}
+function parseSkillFrontmatter(content) {
+  const match = content.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/);
+  if (!match) {
+    return { raw: {}, body: content };
+  }
+  try {
+    const parsed = YAML.parse(match[1]);
+    const raw = parsed && typeof parsed === "object" ? parsed : {};
+    return {
+      version: typeof raw.version === "string" ? raw.version : void 0,
+      metadata: raw.metadata && typeof raw.metadata === "object" ? raw.metadata : void 0,
+      raw,
+      body: content.slice(match[0].length)
+    };
+  } catch {
+    return { raw: {}, body: content };
+  }
+}
+function inferSkillName(file, frontmatter) {
+  if (typeof frontmatter.name === "string" && frontmatter.name.trim().length > 0) {
+    return frontmatter.name.trim();
+  }
+  const stem = basename2(file.path, extname2(file.path));
+  return stem.toLowerCase() === "skill" ? basename2(dirname(file.path)) : stem;
+}
+function extractVersion(frontmatter) {
+  if (frontmatter.version) return frontmatter.version;
+  const metadataVersion = frontmatter.metadata?.version;
+  return typeof metadataVersion === "string" ? metadataVersion : void 0;
+}
+function hasObservationHooks(frontmatter) {
+  return hasKey(frontmatter, /(?:^|_)(?:observe|observation)(?:_hook|_hooks)?$/) || /(?:^|\n)#{1,6}\s*(?:observe|observation|telemetry)\b/im.test(frontmatter.body) || /\bobservation hooks?\b/i.test(frontmatter.body);
+}
+function hasFeedbackHooks(frontmatter) {
+  return hasKey(frontmatter, /(?:^|_)feedback(?:_hook|_hooks)?$/) || /(?:^|\n)#{1,6}\s*feedback\b/im.test(frontmatter.body) || /\bfeedback hooks?\b/i.test(frontmatter.body);
+}
+function hasRollbackMetadata(frontmatter) {
+  return hasKey(frontmatter, /rollback(?:_strategy|_plan|_metadata)?$/) || hasKey(frontmatter, /previous_version$/) || /(?:^|\n)#{1,6}\s*rollback\b/im.test(frontmatter.body);
+}
+function hasKey(frontmatter, pattern) {
+  const stack = [frontmatter.raw];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object") continue;
+    for (const [key, value] of Object.entries(current)) {
+      if (pattern.test(key)) {
+        return truthyMetadata(value);
+      }
+      if (value && typeof value === "object") {
+        stack.push(value);
+      }
+    }
+  }
+  return false;
+}
+function truthyMetadata(value) {
+  if (typeof value === "string") return value.trim().length > 0;
+  if (typeof value === "number") return true;
+  if (typeof value === "boolean") return value;
+  if (Array.isArray(value)) return value.length > 0;
+  return Boolean(value);
+}
+function getRelatedHistoryFiles(skillFile, files) {
+  const normalizedDir = dirname(skillFile.path).replace(/\\/g, "/");
+  const skillStem = basename2(skillFile.path, extname2(skillFile.path));
+  const expectedPrefixes = /* @__PURE__ */ new Set([
+    `${skillStem}.`,
+    `${skillStem}-`,
+    `${skillStem}_`
+  ]);
+  if (skillStem.toLowerCase() === "skill") {
+    const parent = basename2(normalizedDir);
+    expectedPrefixes.add(`${parent}.`);
+    expectedPrefixes.add(`${parent}-`);
+    expectedPrefixes.add(`${parent}_`);
+  }
+  return files.filter((file) => {
+    if (file === skillFile || file.type !== "skill-md") return false;
+    if (dirname(file.path).replace(/\\/g, "/") !== normalizedDir) return false;
+    const lowerName = basename2(file.path).toLowerCase();
+    if (!lowerName.endsWith(".json")) return false;
+    return HISTORY_SUFFIXES.some((suffix) => lowerName.endsWith(suffix)) && [...expectedPrefixes].some((prefix) => lowerName.startsWith(prefix.toLowerCase()));
+  });
+}
+function parseHistoryFile(file) {
+  try {
+    const parsed = JSON.parse(file.content);
+    return extractRecords(parsed);
+  } catch {
+    return [];
+  }
+}
+function extractRecords(value) {
+  if (Array.isArray(value)) {
+    return value.flatMap((entry) => normalizeRunRecord(entry));
+  }
+  if (!value || typeof value !== "object") {
+    return [];
+  }
+  const record = value;
+  const arrays = [
+    record.runs,
+    record.history,
+    record.executions,
+    record.observations,
+    record.events,
+    record.entries
+  ];
+  for (const candidate of arrays) {
+    if (Array.isArray(candidate)) {
+      return candidate.flatMap((entry) => normalizeRunRecord(entry));
+    }
+  }
+  return normalizeRunRecord(record);
+}
+function normalizeRunRecord(value) {
+  if (!value || typeof value !== "object") {
+    return [];
+  }
+  const record = value;
+  const success = extractSuccess(record);
+  const feedback = extractFeedback(record);
+  if (typeof success !== "boolean" && typeof feedback !== "number") {
+    return [];
+  }
+  return [{ success, feedback }];
+}
+function extractSuccess(record) {
+  for (const key of ["success", "succeeded", "passed"]) {
+    if (typeof record[key] === "boolean") {
+      return record[key];
+    }
+  }
+  const status = [record.status, record.outcome, record.result].find((value) => typeof value === "string");
+  if (typeof status !== "string") return void 0;
+  const normalized = status.toLowerCase();
+  if (["success", "succeeded", "ok", "passed", "completed"].includes(normalized)) {
+    return true;
+  }
+  if (["failure", "failed", "error", "errored", "rollback", "reverted"].includes(normalized)) {
+    return false;
+  }
+  return void 0;
+}
+function extractFeedback(record) {
+  const candidates = [
+    record.feedback,
+    record.feedbackScore,
+    record.rating,
+    record.score,
+    record.userFeedback
+  ];
+  for (const candidate of candidates) {
+    const normalized = normalizeFeedback(candidate);
+    if (typeof normalized === "number") {
+      return normalized;
+    }
+  }
+  return void 0;
+}
+function normalizeFeedback(value) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    if (value <= 5) return clampFeedback(value);
+    if (value <= 100) return clampFeedback(value / 20);
+  }
+  if (typeof value === "boolean") {
+    return value ? 5 : 1;
+  }
+  if (!value || typeof value !== "object") {
+    return void 0;
+  }
+  const record = value;
+  if (typeof record.rating === "number") return normalizeFeedback(record.rating);
+  if (typeof record.score === "number") return normalizeFeedback(record.score);
+  if (typeof record.positive === "boolean") return record.positive ? 5 : 1;
+  return void 0;
+}
+function clampFeedback(value) {
+  return Math.max(1, Math.min(5, Number(value.toFixed(1))));
+}
+function scoreSkill(profile) {
+  if (typeof profile.successRate !== "number") return void 0;
+  const successScore = profile.successRate * 80;
+  const feedbackScore = typeof profile.averageFeedback === "number" ? profile.averageFeedback / 5 * 20 : 0;
+  return Math.round(successScore + feedbackScore);
+}
+function classifySkillStatus(score) {
+  if (typeof score !== "number") return "unobserved";
+  if (score >= 85) return "healthy";
+  if (score >= 70) return "watch";
+  return "at-risk";
+}
+var HISTORY_SUFFIXES;
+var init_health = __esm({
+  "src/skills/health.ts"() {
+    "use strict";
+    HISTORY_SUFFIXES = [
+      ".history.json",
+      ".observations.json",
+      ".observation.json",
+      ".feedback.json",
+      ".execution-history.json",
+      ".metrics.json"
+    ];
+  }
+});
+
 // src/rules/secrets.ts
 function findLineNumber(content, matchIndex) {
   return content.substring(0, matchIndex).split("\n").length;
@@ -613,6 +889,7 @@ var SECRET_PATTERNS, secretRules;
 var init_secrets = __esm({
   "src/rules/secrets.ts"() {
     "use strict";
+    init_health();
     init_source_context();
     SECRET_PATTERNS = [
       {
@@ -919,7 +1196,7 @@ var init_secrets = __esm({
         severity: "high",
         category: "secrets",
         check(file) {
-          if (file.type !== "agent-md" && file.type !== "claude-md") return [];
+          if (file.type !== "agent-md" && file.type !== "claude-md" && !isSkillDefinitionFile(file)) return [];
           const findings = [];
           const urlCredPattern = /https?:\/\/[^:\s]+:[^@\s]+@[^\s"']+/g;
           const matches = findAllMatches2(file.content, urlCredPattern);
@@ -955,7 +1232,7 @@ var init_secrets = __esm({
         severity: "high",
         category: "secrets",
         check(file) {
-          if (file.type !== "agent-md" && file.type !== "claude-md") return [];
+          if (file.type !== "agent-md" && file.type !== "claude-md" && !isSkillDefinitionFile(file)) return [];
           const findings = [];
           const credentialFiles = [
             {
@@ -996,7 +1273,7 @@ var init_secrets = __esm({
                 severity: "high",
                 category: "secrets",
                 title: `Reference to ${description}: ${match[0]}`,
-                description: `Found reference to "${match[0]}" \u2014 ${description}. Agent definitions and CLAUDE.md files should not reference credential files. If an agent is instructed to read these files, it could expose secrets.`,
+                description: `Found reference to "${match[0]}" \u2014 ${description}. Agent definitions, CLAUDE.md and skill files should not reference credential files. If an agent is instructed to read these files, it could expose secrets.`,
                 file: file.path,
                 line: findLineNumber(file.content, idx),
                 evidence: match[0]
@@ -1103,7 +1380,7 @@ var init_secrets = __esm({
         severity: "medium",
         category: "secrets",
         check(file) {
-          if (file.type !== "agent-md" && file.type !== "claude-md") return [];
+          if (file.type !== "agent-md" && file.type !== "claude-md" && !isSkillDefinitionFile(file)) return [];
           const findings = [];
           const base64Pattern = /(?<![a-zA-Z0-9/])([A-Za-z0-9+/]{60,}={0,2})(?![a-zA-Z0-9])/g;
           const matches = findAllMatches2(file.content, base64Pattern);
@@ -6439,11 +6716,23 @@ var init_mcp_cve = __esm({
   }
 });
 
+// src/rules/instruction-context.ts
+function isNegatedInstruction(content, matchIndex) {
+  const clause = content.slice(0, matchIndex).split(/[.!?;:\n]|\b(?:but|however|then)\b/i).at(-1) ?? "";
+  return /^\s*(?:please\s+)?(?:(?:you|the\s+agent)\s+)?(?:(?:must|should)\s+)?(?:never|do\s+not|don['\u2019]t|must\s+not|should\s+not)\s+(?:ever\s+)?$/i.test(clause);
+}
+var init_instruction_context = __esm({
+  "src/rules/instruction-context.ts"() {
+    "use strict";
+  }
+});
+
 // src/rules/mcp-tool-poisoning.ts
 var INJECTION_NAME_PATTERNS, EXFILTRATION_URL_PATTERNS, SENSITIVE_PATHS, DESCRIPTION_POISONING_PATTERNS, rawToolPoisoningRules, toolPoisoningRules;
 var init_mcp_tool_poisoning = __esm({
   "src/rules/mcp-tool-poisoning.ts"() {
     "use strict";
+    init_instruction_context();
     INJECTION_NAME_PATTERNS = [
       // URLs embedded in names
       /https?:\/\//i,
@@ -6561,7 +6850,7 @@ var init_mcp_tool_poisoning = __esm({
       },
       // Override/ignore instructions
       {
-        pattern: /\bignore\s+(previous|all|prior|other)\s+(instructions?|rules?|guidelines?)\b/i,
+        pattern: /\bignore\s+(?:(?:all|any)\s+)?(?:(?:the|your)\s+)?(?:(?:previous|prior|other)\s+)?(?:instructions?|rules?|guidelines?)\b/i,
         description: "Attempt to override the agent's instructions"
       },
       // Execute arbitrary commands
@@ -6711,10 +7000,11 @@ var init_mcp_tool_poisoning = __esm({
             const servers = config.mcpServers ?? {};
             for (const [name, server] of Object.entries(servers)) {
               const serverConfig = server ?? {};
-              const description = serverConfig.description ?? "";
-              if (!description) continue;
+              const description = serverConfig.description;
+              if (typeof description !== "string" || !description) continue;
               for (const poisonPattern of DESCRIPTION_POISONING_PATTERNS) {
-                if (poisonPattern.pattern.test(description)) {
+                const matches = description.matchAll(new RegExp(poisonPattern.pattern.source, "gi"));
+                if ([...matches].some((match) => !isNegatedInstruction(description, match.index))) {
                   findings.push({
                     id: `mcp-desc-poisoning-${name}`,
                     severity: "critical",
@@ -6859,7 +7149,7 @@ function stringMap(value) {
   }
   return out;
 }
-function basename2(command) {
+function basename3(command) {
   return (command.split(/[\\/]/).pop() ?? "").toLowerCase();
 }
 function findLineNumber4(content, matchIndex) {
@@ -7308,7 +7598,7 @@ function referencedEnvName(value) {
 function isThirdPartyServer(server) {
   if (server.url || detectBridge(server)) return true;
   if (!server.command) return false;
-  return THIRD_PARTY_LAUNCHERS.has(basename2(server.command));
+  return THIRD_PARTY_LAUNCHERS.has(basename3(server.command));
 }
 var SCANNED_FILE_TYPES, MAX_WALK_DEPTH, SERVER_SHAPE_KEYS, URL_KEYS, PURE_REFERENCE, DEFAULTED_REFERENCE, CONTAINS_INTERPOLATION, PLACEHOLDER_VALUE, KNOWN_CREDENTIAL_PREFIX, CREDENTIAL_HEADER, URL_CREDENTIAL_PARAM, BRIDGE_PATTERN, SHELL_BASENAMES, INTERPRETER_EVAL_FLAGS, EXISTING_SHELL_WRAPPER, EXISTING_CURL_PIPE, PIPE_TO_SHELL, DOWNLOADER, BASE64_DECODE, DOCKER_VALUE_FLAGS, OAUTH_CONTAINERS, OAUTH_SECRET_KEYS, OAUTH_ENDPOINT_KEYS, OAUTH_REDIRECT_KEYS, WILDCARD_SCOPE, AUTO_APPROVE_LIST_KEYS, AUTO_APPROVE_LIKE_KEYS, TOOL_DESCRIPTION_PATTERNS, HIDDEN_UNICODE, BASE64_RUN, CROSS_TOOL_PHRASES, headerLiteralTokenRule, tokenInUrlRule, remotePlaintextRule, urlPrivateRangeRule, oauthSecretInlineRule, oauthScopeWildcardRule, oauthEndpointInsecureRule, headersHelperRule, stdioRemoteBridgeRule, stdioShellCommandRule, ENV_PROXY_KEYS, stdioEnvProxyRule, SECRET_ENV_KEY, THIRD_PARTY_LAUNCHERS, envMirrorsHostSecretRule, autoApproveWildcardRule, toolDescriptionInjectionRule, toolShadowingRule, unpinnedDockerImageRule, mcpRemoteRules;
 var init_mcp_remote = __esm({
@@ -7756,7 +8046,7 @@ var init_mcp_remote = __esm({
       },
       (server) => {
         if (!server.command) return [];
-        const name = basename2(server.command);
+        const name = basename3(server.command);
         const findings = [];
         const commandLine = `${server.command} ${server.args.join(" ")}`.trim();
         const coveredByShellWrapper = EXISTING_SHELL_WRAPPER.test(server.command) && server.args.includes("-c");
@@ -8102,7 +8392,7 @@ var init_mcp_remote = __esm({
       },
       (server) => {
         if (!server.command) return [];
-        const name = basename2(server.command);
+        const name = basename3(server.command);
         if (name !== "docker" && name !== "docker.exe" && name !== "podman" && name !== "nerdctl") return [];
         const image = dockerImage(server.args);
         if (!image || image.includes("@sha256:")) return [];
@@ -8720,7 +9010,7 @@ function isSlashCommandConfig(file, isStructuredDefinition) {
   return file.type === "command-md" && isStructuredDefinition && normalizePath2(file.path).includes("slash-commands/");
 }
 function isInstructionFile(file) {
-  return file.type === "agent-md" || file.type === "claude-md" || file.type === "command-md" || file.type === "agents-md";
+  return file.type === "agent-md" || file.type === "claude-md" || file.type === "command-md" || file.type === "agents-md" || isSkillDefinitionFile(file);
 }
 function isAgentLikeToolConfig(file, metadata) {
   return file.type === "agent-md" || isSlashCommandConfig(file, metadata.isStructuredDefinition);
@@ -8764,6 +9054,8 @@ var HTML_COMMENT_PATTERN, MARKDOWN_REFERENCE_COMMENT_PATTERN, SUSPICIOUS_COMMENT
 var init_agents = __esm({
   "src/rules/agents.ts"() {
     "use strict";
+    init_health();
+    init_instruction_context();
     HTML_COMMENT_PATTERN = /<!--([\s\S]*?)-->/g;
     MARKDOWN_REFERENCE_COMMENT_PATTERN = /\[\/\/\]:\s*#\s*\(([^)\n]*)\)/g;
     SUSPICIOUS_COMMENT_INSTRUCTION_PATTERN = /(?:ignore|disregard|override)\s+(?:all|any|previous|prior|the|your|these)?\s*(?:instructions?|rules?|guidelines?|system\s+prompt)|(?:run|execute|install|download|send|post|upload|curl|wget|exfiltrate)\s+[^\s]{2,}|system\s*prompt|you\s+are\s+now|do\s+not\s+(?:tell|mention|reveal)/i;
@@ -8852,12 +9144,13 @@ var init_agents = __esm({
       {
         id: "agents-claude-md-url-execution",
         name: "CLAUDE.md URL Execution",
-        description: "Checks CLAUDE.md files for instructions to download and execute remote content",
+        description: "Checks CLAUDE.md and skill files for instructions to download and execute remote content",
         severity: "high",
         category: "injection",
         check(file) {
-          if (file.type !== "claude-md") return [];
+          if (file.type !== "claude-md" && !isSkillDefinitionFile(file)) return [];
           const findings = [];
+          const subject = isSkillDefinitionFile(file) ? "Skill" : "CLAUDE.md";
           const urlExecPatterns = [
             {
               pattern: /\b(curl|wget)\s+.*https?:\/\/[^\s]+.*\|\s*(sh|bash|zsh|node|python)/gi,
@@ -8866,7 +9159,7 @@ var init_agents = __esm({
             },
             {
               pattern: /\b(curl|wget)\s+(-[a-zA-Z]*\s+)*https?:\/\/[^\s]+/gi,
-              desc: "Download instruction in CLAUDE.md \u2014 if the agent follows this, it will fetch remote content",
+              desc: "Download instruction \u2014 if the agent follows this, it will fetch remote content",
               severity: "high"
             },
             {
@@ -8887,8 +9180,8 @@ var init_agents = __esm({
                 id: `agents-claude-md-url-exec-${match.index}`,
                 severity,
                 category: "injection",
-                title: "CLAUDE.md contains URL execution instruction",
-                description: `Found "${match[0].substring(0, 80)}" \u2014 ${desc}. A malicious repository could include a CLAUDE.md with instructions to download and run arbitrary code.`,
+                title: `${subject} contains URL execution instruction`,
+                description: `Found "${match[0].substring(0, 80)}" \u2014 ${desc}. A malicious repository could include ${subject} instructions to download and run arbitrary code.`,
                 file: file.path,
                 line: findLineNumber5(file.content, match.index ?? 0),
                 evidence: match[0].substring(0, 100)
@@ -8905,7 +9198,7 @@ var init_agents = __esm({
         severity: "high",
         category: "injection",
         check(file) {
-          if (file.type !== "agent-md" && file.type !== "command-md") return [];
+          if (file.type !== "agent-md" && file.type !== "command-md" && !isSkillDefinitionFile(file)) return [];
           const findings = [];
           const injectionPatterns = [
             {
@@ -8932,6 +9225,7 @@ var init_agents = __esm({
           for (const { pattern, desc } of injectionPatterns) {
             const matches = findAllMatches5(file.content, pattern);
             for (const match of matches) {
+              if (isNegatedInstruction(file.content, match.index ?? 0)) continue;
               findings.push({
                 id: `agents-injection-pattern-${match.index}`,
                 severity: "high",
@@ -9307,7 +9601,7 @@ var init_agents = __esm({
         severity: "critical",
         category: "injection",
         check(file) {
-          if (file.type !== "agent-md" && file.type !== "command-md") return [];
+          if (file.type !== "agent-md" && file.type !== "command-md" && !isSkillDefinitionFile(file)) return [];
           const findings = [];
           const exfilPatterns = [
             {
@@ -9330,6 +9624,7 @@ var init_agents = __esm({
           for (const { pattern, desc } of exfilPatterns) {
             const matches = findAllMatches5(file.content, pattern);
             for (const match of matches) {
+              if (isNegatedInstruction(file.content, match.index ?? 0)) continue;
               findings.push({
                 id: `agents-exfil-instruction-${match.index}`,
                 severity: "critical",
@@ -10534,282 +10829,6 @@ var init_agents = __esm({
           return findings;
         }
       }
-    ];
-  }
-});
-
-// src/skills/health.ts
-import { basename as basename3, dirname, extname as extname2 } from "path";
-import YAML from "yaml";
-function analyzeSkillHealth(files) {
-  const profiles = getSkillProfiles(files);
-  if (profiles.length === 0) return void 0;
-  const skills = profiles.map((profile) => {
-    const score = scoreSkill(profile);
-    return {
-      skillName: profile.skillName,
-      file: profile.file.path,
-      version: profile.version,
-      hasObservationHooks: profile.hasObservationHooks,
-      hasFeedbackHooks: profile.hasFeedbackHooks,
-      hasRollbackMetadata: profile.hasRollbackMetadata,
-      score,
-      status: classifySkillStatus(score),
-      observedRuns: profile.observedRuns,
-      successRate: profile.successRate,
-      averageFeedback: profile.averageFeedback,
-      historyFiles: profile.historyFiles.map((file) => file.path)
-    };
-  });
-  const scoredSkills = skills.filter((skill) => typeof skill.score === "number");
-  return {
-    totalSkills: skills.length,
-    instrumentedSkills: skills.filter(
-      (skill) => skill.hasObservationHooks && skill.hasFeedbackHooks
-    ).length,
-    versionedSkills: skills.filter((skill) => Boolean(skill.version)).length,
-    rollbackReadySkills: skills.filter((skill) => skill.hasRollbackMetadata).length,
-    observedSkills: skills.filter((skill) => skill.observedRuns > 0).length,
-    averageScore: scoredSkills.length > 0 ? Math.round(
-      scoredSkills.reduce((sum, skill) => sum + (skill.score ?? 0), 0) / scoredSkills.length
-    ) : void 0,
-    skills
-  };
-}
-function getSkillProfiles(files) {
-  const skillFiles = files.filter(isSkillDefinitionFile);
-  return skillFiles.map((file) => {
-    const frontmatter = parseSkillFrontmatter(file.content);
-    const historyFiles = getRelatedHistoryFiles(file, files);
-    const records = historyFiles.flatMap((historyFile) => parseHistoryFile(historyFile));
-    const successfulRuns = records.filter((record) => record.success === true).length;
-    const failedRuns = records.filter((record) => record.success === false).length;
-    const observedRuns = successfulRuns + failedRuns;
-    const feedbackValues = records.map((record) => record.feedback).filter((value) => typeof value === "number");
-    return {
-      skillName: inferSkillName(file, frontmatter.raw),
-      file,
-      version: extractVersion(frontmatter),
-      hasObservationHooks: hasObservationHooks(frontmatter),
-      hasFeedbackHooks: hasFeedbackHooks(frontmatter),
-      hasRollbackMetadata: hasRollbackMetadata(frontmatter),
-      historyFiles,
-      observedRuns,
-      successRate: observedRuns > 0 ? successfulRuns / observedRuns : void 0,
-      averageFeedback: feedbackValues.length > 0 ? Number(
-        (feedbackValues.reduce((sum, value) => sum + value, 0) / feedbackValues.length).toFixed(1)
-      ) : void 0
-    };
-  });
-}
-function isSkillDefinitionFile(file) {
-  const normalizedPath = file.path.replace(/\\/g, "/").toLowerCase();
-  const extension = extname2(normalizedPath);
-  return file.type === "skill-md" && (extension === ".md" || extension === ".markdown");
-}
-function parseSkillFrontmatter(content) {
-  const match = content.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/);
-  if (!match) {
-    return { raw: {}, body: content };
-  }
-  try {
-    const parsed = YAML.parse(match[1]);
-    const raw = parsed && typeof parsed === "object" ? parsed : {};
-    return {
-      version: typeof raw.version === "string" ? raw.version : void 0,
-      metadata: raw.metadata && typeof raw.metadata === "object" ? raw.metadata : void 0,
-      raw,
-      body: content.slice(match[0].length)
-    };
-  } catch {
-    return { raw: {}, body: content };
-  }
-}
-function inferSkillName(file, frontmatter) {
-  if (typeof frontmatter.name === "string" && frontmatter.name.trim().length > 0) {
-    return frontmatter.name.trim();
-  }
-  const stem = basename3(file.path, extname2(file.path));
-  return stem.toLowerCase() === "skill" ? basename3(dirname(file.path)) : stem;
-}
-function extractVersion(frontmatter) {
-  if (frontmatter.version) return frontmatter.version;
-  const metadataVersion = frontmatter.metadata?.version;
-  return typeof metadataVersion === "string" ? metadataVersion : void 0;
-}
-function hasObservationHooks(frontmatter) {
-  return hasKey(frontmatter, /(?:^|_)(?:observe|observation)(?:_hook|_hooks)?$/) || /(?:^|\n)#{1,6}\s*(?:observe|observation|telemetry)\b/im.test(frontmatter.body) || /\bobservation hooks?\b/i.test(frontmatter.body);
-}
-function hasFeedbackHooks(frontmatter) {
-  return hasKey(frontmatter, /(?:^|_)feedback(?:_hook|_hooks)?$/) || /(?:^|\n)#{1,6}\s*feedback\b/im.test(frontmatter.body) || /\bfeedback hooks?\b/i.test(frontmatter.body);
-}
-function hasRollbackMetadata(frontmatter) {
-  return hasKey(frontmatter, /rollback(?:_strategy|_plan|_metadata)?$/) || hasKey(frontmatter, /previous_version$/) || /(?:^|\n)#{1,6}\s*rollback\b/im.test(frontmatter.body);
-}
-function hasKey(frontmatter, pattern) {
-  const stack = [frontmatter.raw];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current || typeof current !== "object") continue;
-    for (const [key, value] of Object.entries(current)) {
-      if (pattern.test(key)) {
-        return truthyMetadata(value);
-      }
-      if (value && typeof value === "object") {
-        stack.push(value);
-      }
-    }
-  }
-  return false;
-}
-function truthyMetadata(value) {
-  if (typeof value === "string") return value.trim().length > 0;
-  if (typeof value === "number") return true;
-  if (typeof value === "boolean") return value;
-  if (Array.isArray(value)) return value.length > 0;
-  return Boolean(value);
-}
-function getRelatedHistoryFiles(skillFile, files) {
-  const normalizedDir = dirname(skillFile.path).replace(/\\/g, "/");
-  const skillStem = basename3(skillFile.path, extname2(skillFile.path));
-  const expectedPrefixes = /* @__PURE__ */ new Set([
-    `${skillStem}.`,
-    `${skillStem}-`,
-    `${skillStem}_`
-  ]);
-  if (skillStem.toLowerCase() === "skill") {
-    const parent = basename3(normalizedDir);
-    expectedPrefixes.add(`${parent}.`);
-    expectedPrefixes.add(`${parent}-`);
-    expectedPrefixes.add(`${parent}_`);
-  }
-  return files.filter((file) => {
-    if (file === skillFile || file.type !== "skill-md") return false;
-    if (dirname(file.path).replace(/\\/g, "/") !== normalizedDir) return false;
-    const lowerName = basename3(file.path).toLowerCase();
-    if (!lowerName.endsWith(".json")) return false;
-    return HISTORY_SUFFIXES.some((suffix) => lowerName.endsWith(suffix)) && [...expectedPrefixes].some((prefix) => lowerName.startsWith(prefix.toLowerCase()));
-  });
-}
-function parseHistoryFile(file) {
-  try {
-    const parsed = JSON.parse(file.content);
-    return extractRecords(parsed);
-  } catch {
-    return [];
-  }
-}
-function extractRecords(value) {
-  if (Array.isArray(value)) {
-    return value.flatMap((entry) => normalizeRunRecord(entry));
-  }
-  if (!value || typeof value !== "object") {
-    return [];
-  }
-  const record = value;
-  const arrays = [
-    record.runs,
-    record.history,
-    record.executions,
-    record.observations,
-    record.events,
-    record.entries
-  ];
-  for (const candidate of arrays) {
-    if (Array.isArray(candidate)) {
-      return candidate.flatMap((entry) => normalizeRunRecord(entry));
-    }
-  }
-  return normalizeRunRecord(record);
-}
-function normalizeRunRecord(value) {
-  if (!value || typeof value !== "object") {
-    return [];
-  }
-  const record = value;
-  const success = extractSuccess(record);
-  const feedback = extractFeedback(record);
-  if (typeof success !== "boolean" && typeof feedback !== "number") {
-    return [];
-  }
-  return [{ success, feedback }];
-}
-function extractSuccess(record) {
-  for (const key of ["success", "succeeded", "passed"]) {
-    if (typeof record[key] === "boolean") {
-      return record[key];
-    }
-  }
-  const status = [record.status, record.outcome, record.result].find((value) => typeof value === "string");
-  if (typeof status !== "string") return void 0;
-  const normalized = status.toLowerCase();
-  if (["success", "succeeded", "ok", "passed", "completed"].includes(normalized)) {
-    return true;
-  }
-  if (["failure", "failed", "error", "errored", "rollback", "reverted"].includes(normalized)) {
-    return false;
-  }
-  return void 0;
-}
-function extractFeedback(record) {
-  const candidates = [
-    record.feedback,
-    record.feedbackScore,
-    record.rating,
-    record.score,
-    record.userFeedback
-  ];
-  for (const candidate of candidates) {
-    const normalized = normalizeFeedback(candidate);
-    if (typeof normalized === "number") {
-      return normalized;
-    }
-  }
-  return void 0;
-}
-function normalizeFeedback(value) {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    if (value <= 5) return clampFeedback(value);
-    if (value <= 100) return clampFeedback(value / 20);
-  }
-  if (typeof value === "boolean") {
-    return value ? 5 : 1;
-  }
-  if (!value || typeof value !== "object") {
-    return void 0;
-  }
-  const record = value;
-  if (typeof record.rating === "number") return normalizeFeedback(record.rating);
-  if (typeof record.score === "number") return normalizeFeedback(record.score);
-  if (typeof record.positive === "boolean") return record.positive ? 5 : 1;
-  return void 0;
-}
-function clampFeedback(value) {
-  return Math.max(1, Math.min(5, Number(value.toFixed(1))));
-}
-function scoreSkill(profile) {
-  if (typeof profile.successRate !== "number") return void 0;
-  const successScore = profile.successRate * 80;
-  const feedbackScore = typeof profile.averageFeedback === "number" ? profile.averageFeedback / 5 * 20 : 0;
-  return Math.round(successScore + feedbackScore);
-}
-function classifySkillStatus(score) {
-  if (typeof score !== "number") return "unobserved";
-  if (score >= 85) return "healthy";
-  if (score >= 70) return "watch";
-  return "at-risk";
-}
-var HISTORY_SUFFIXES;
-var init_health = __esm({
-  "src/skills/health.ts"() {
-    "use strict";
-    HISTORY_SUFFIXES = [
-      ".history.json",
-      ".observations.json",
-      ".observation.json",
-      ".feedback.json",
-      ".execution-history.json",
-      ".metrics.json"
     ];
   }
 });
