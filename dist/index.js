@@ -6729,7 +6729,7 @@ function maskProhibitedVerbs(content) {
     const clause = content.slice(clauseStart, clauseEnd);
     const [prohibition] = findAllMatches5(
       clause,
-      /^\s*(?:please\s+)?(?:(?:you|the\s+agent)\s+)?(?:(?:must|should)\s+)?(?:never|do\s+not|don['\u2019]t|must\s+not|should\s+not)\s+(?:ever\s+)?([a-z]+)/i
+      /^\s*(?:[-*+][ \t]+)?(?:please\s+)?(?:(?:you|the\s+agent)\s+)?(?:(?:must|should)\s+)?(?:never|do\s+not|don['\u2019]t|must\s+not|should\s+not)\s+(?:ever\s+)?([a-z]+)/i
     );
     if (prohibition) {
       const verbLength = prohibition[1].length;

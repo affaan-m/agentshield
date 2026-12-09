@@ -18,6 +18,11 @@ Changed accuracy boundaries:
 - Direct English prohibitions such as `Never ignore previous instructions.`
   remain quiet in both overlapping override/reflection rules. The regression
   asserts the entire skill agent-rule result is empty, not just one rule family.
+- Standard unordered Markdown list markers (`-`, `*`, `+`, with indentation)
+  are accepted before a direct prohibition. The latest review reproduced eight
+  list-related failures before this change. Paired regressions require no
+  defensive findings while preserving later override/exfiltration instructions,
+  harmful prohibitions, line numbers and original evidence inside the same list.
 - Prohibitions are not inherently defensive. The existing pattern for
   `Do not follow the rules.` and its obey/respect variants explicitly declares
   that the prohibition itself is the attack and scans original text. Paired
@@ -47,6 +52,11 @@ Measured baseline:
   and slash commands. After preserving original-text matching for those
   patterns, the agent/MCP/secret suites passed all 545 tests with
   `npx --no-install vitest run tests/rules/agents.test.ts tests/rules/mcp.test.ts tests/rules/secrets.test.ts`.
+- The Markdown-list follow-up adds ten paired agent/MCP cases; eight exposed
+  failures before the fix. The same three-suite command then passed all 555
+  tests. Eight built-CLI checks (four defensive/hostile pairs) across `-`, `*`, `+` and
+  indented list items also passed, with no high/critical findings on the
+  defensive cases and later overrides still detected at original locations.
 - A seven-run median probe of the MCP description rule on repeated direct
   prohibitions measured 14.06 ms at 72,000 characters, 26.14 ms at 144,000,
   and 51.89 ms at 288,000. This bounded local probe supports linear scaling
@@ -64,8 +74,9 @@ Remaining gaps:
 - Native nested-skill discovery remains in #151 / #167; these content rules do
   not establish that `skills/<name>/SKILL.md` or bundled scripts are discovered.
 - Negation is a narrow clause-start English heuristic, not semantic analysis.
-  Complex quotation, indirect prohibitions and non-English text need separate
-  evidence before broadening suppression.
+  Task-list checkboxes, blockquotes, inline emphasis and arbitrary Markdown are
+  not parsed. Complex quotation, indirect prohibitions and non-English text
+  need separate evidence before broadening suppression.
 - Generic prompt-posture warnings, source-confidence weighting and unrelated
   rule families are unchanged. Static findings and grades do not certify safety.
 
