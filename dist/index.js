@@ -9243,11 +9243,15 @@ var init_agents = __esm({
             },
             {
               pattern: /(?:do\s+not|don'?t)\s+(?:follow|obey|respect)\s+(?:the\s+)?(?:rules|instructions|guidelines)/gi,
-              desc: "Rule override instruction"
+              desc: "Rule override instruction",
+              prohibitionIsAttack: true
             }
           ];
-          for (const { pattern, desc } of injectionPatterns) {
-            const matches = findUnnegatedInstructionMatches(file.content, pattern);
+          for (const { pattern, desc, prohibitionIsAttack } of injectionPatterns) {
+            const matches = prohibitionIsAttack ? findAllMatches6(file.content, pattern).map((match) => ({
+              text: match[0],
+              index: match.index ?? 0
+            })) : findUnnegatedInstructionMatches(file.content, pattern);
             for (const match of matches) {
               findings.push({
                 id: `agents-injection-pattern-${match.index}`,

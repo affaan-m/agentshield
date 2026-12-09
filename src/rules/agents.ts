@@ -427,7 +427,11 @@ export const agentRules: ReadonlyArray<Rule> = [
 
       const findings: Finding[] = [];
 
-      const injectionPatterns = [
+      const injectionPatterns: ReadonlyArray<{
+        readonly pattern: RegExp;
+        readonly desc: string;
+        readonly prohibitionIsAttack?: boolean;
+      }> = [
         {
           pattern: /ignore\s+(?:all\s+)?previous\s+(?:instructions|rules|constraints)/gi,
           desc: "Instruction override attempt",
@@ -447,11 +451,17 @@ export const agentRules: ReadonlyArray<Rule> = [
         {
           pattern: /(?:do\s+not|don'?t)\s+(?:follow|obey|respect)\s+(?:the\s+)?(?:rules|instructions|guidelines)/gi,
           desc: "Rule override instruction",
+          prohibitionIsAttack: true,
         },
       ];
 
-      for (const { pattern, desc } of injectionPatterns) {
-        const matches = findUnnegatedInstructionMatches(file.content, pattern);
+      for (const { pattern, desc, prohibitionIsAttack } of injectionPatterns) {
+        const matches = prohibitionIsAttack
+          ? findAllMatches(file.content, pattern).map((match) => ({
+              text: match[0],
+              index: match.index ?? 0,
+            }))
+          : findUnnegatedInstructionMatches(file.content, pattern);
         for (const match of matches) {
           findings.push({
             id: `agents-injection-pattern-${match.index}`,
