@@ -75,6 +75,12 @@ describe("renderOpusAnalysis", () => {
     const output = renderOpusAnalysis(analysis);
     expect(output).toContain("and 2 more");
   });
+
+  it("renders a custom engine label when provided", () => {
+    const output = renderOpusAnalysis(makeAnalysis(), "Nodecode Cyber v1");
+    expect(output).toContain("Nodecode Cyber v1 Multi-Agent Security Analysis");
+    expect(output).toContain("Powered by Nodecode Cyber v1: three-agent adversarial analysis");
+  });
 });
 
 describe("renderOpusMarkdown", () => {
@@ -101,5 +107,10 @@ describe("renderOpusMarkdown", () => {
     expect(output).toContain("The config has exploitable attack surface.");
     expect(output).toContain("Defense in depth needed.");
     expect(output).toContain("Configuration needs hardening.");
+  });
+
+  it("renders a custom engine label in markdown heading", () => {
+    const output = renderOpusMarkdown(makeAnalysis(), "Nodecode Cyber v1");
+    expect(output).toContain("## Nodecode Cyber v1 Multi-Agent Analysis");
   });
 });

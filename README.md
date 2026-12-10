@@ -465,6 +465,28 @@ With `--provider orcarouter` the scanned configuration contents are sent to
 OrcaRouter's API instead of Anthropic's, so do not use it on configs containing
 secrets you have not redacted.
 
+#### Nodecode provider
+
+The `--opus` and `--injection` analysis modes can also run through
+[Nodecode](https://nodecode.ai/docs/cyber) (`nodecode-cyber-v1`, a security-focused
+model operated by Foresight Labs with memory-only zero data retention):
+
+```bash
+export NODECODE_API_KEY=your-key-here
+agentshield scan --opus --provider nodecode
+agentshield scan --injection --provider nodecode
+```
+
+The provider points the Anthropic client at `https://api.nodecode.ai` (the SDK
+appends `/v1/messages`; Nodecode also exposes an OpenAI-compatible `/v1` API)
+and resolves the analysis model to `nodecode-cyber-v1`. API keys (`sk-nc-...`)
+can be created at [nodecode.ai/account/keys](https://nodecode.ai/account/keys).
+The default provider remains Anthropic.
+
+With `--provider nodecode` the scanned configuration contents are sent to
+Nodecode's API instead of Anthropic's, so do not use it on configs containing
+secrets you have not redacted.
+
 ### Compliance Mapping (`--compliance`)
 
 Map findings to audit-framework control IDs so GRC teams get an auditor-ready coverage artifact instead of a raw findings list:
@@ -699,7 +721,7 @@ agentshield scan [options]         Scan configuration directory
   -o, --output <path>              Write the primary report output to a file
   --fix                            Auto-apply safe fixes
   --opus                           Enable Claude Opus multi-agent analysis
-  --provider <provider>            LLM provider for --opus/--injection: anthropic or orcarouter
+  --provider <provider>            LLM provider for --opus/--injection: anthropic, orcarouter, or nodecode
   --stream                         Stream Opus analysis in real-time
   --injection                      Run active prompt injection testing
   --sandbox                        Execute hooks in a sandbox and observe behavior
