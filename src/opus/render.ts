@@ -4,11 +4,14 @@ import type { OpusAnalysis } from "../types.js";
 /**
  * Render the Opus multi-agent analysis to terminal.
  */
-export function renderOpusAnalysis(analysis: OpusAnalysis): string {
+export function renderOpusAnalysis(
+  analysis: OpusAnalysis,
+  engineLabel = "Claude Opus"
+): string {
   const lines: string[] = [];
 
   lines.push("");
-  lines.push(chalk.bold.magenta("  Claude Opus Multi-Agent Security Analysis"));
+  lines.push(chalk.bold.magenta(`  ${engineLabel} Multi-Agent Security Analysis`));
   lines.push(chalk.dim("  Three-perspective adversarial review"));
   lines.push("");
 
@@ -61,7 +64,7 @@ export function renderOpusAnalysis(analysis: OpusAnalysis): string {
   lines.push("");
 
   lines.push(chalk.dim("  ─────────────────────────────────────────"));
-  lines.push(chalk.dim("  Powered by Claude Opus: three-agent adversarial analysis"));
+  lines.push(chalk.dim(`  Powered by ${engineLabel}: three-agent adversarial analysis`));
   lines.push("");
 
   return lines.join("\n");
@@ -83,10 +86,13 @@ function renderInlineScore(score: number): string {
 /**
  * Render the full Opus analysis as markdown (for JSON/MD output).
  */
-export function renderOpusMarkdown(analysis: OpusAnalysis): string {
+export function renderOpusMarkdown(
+  analysis: OpusAnalysis,
+  engineLabel = "Claude Opus"
+): string {
   const lines: string[] = [];
 
-  lines.push("## Claude Opus Multi-Agent Analysis");
+  lines.push(`## ${engineLabel} Multi-Agent Analysis`);
   lines.push("");
 
   lines.push("### Red Team (Attacker Perspective)");

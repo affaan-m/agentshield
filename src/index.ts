@@ -18,7 +18,14 @@ import {
   writeEvidencePack,
 } from "./evidence-pack/index.js";
 import { runOpusPipeline, renderOpusAnalysis } from "./opus/index.js";
-import type { LLMProvider } from "./llm/client.js";
+import {
+  hasProviderCredentials,
+  isLLMProvider,
+  providerDisplayName,
+  requiredApiKeyEnv,
+  SUPPORTED_PROVIDERS,
+  type LLMProvider,
+} from "./llm/client.js";
 import { applyFixesVerified, renderFixVerification } from "./fixer/index.js";
 import { mapFindingsToControls, parseFrameworks, renderComplianceReport } from "./compliance/index.js";
 import { runInit, renderInitSummary } from "./init/index.js";
@@ -286,7 +293,7 @@ program
   .option("-o, --output <path>", "Write the primary report output to a file")
   .option("--fix", "Auto-apply safe fixes", false)
   .option("--opus", "Enable Claude Opus multi-agent deep analysis", false)
-  .option("--provider <provider>", "LLM provider for --opus/--injection analysis: anthropic (default) or orcarouter", "anthropic")
+  .option("--provider <provider>", "LLM provider for --opus/--injection analysis: anthropic (default), orcarouter, or nodecode", "anthropic")
   .option("--stream", "Stream Opus analysis in real-time", false)
   .option("--injection", "Run active prompt injection testing against the config", false)
   .option("--sandbox", "Execute hooks in sandbox and observe behavior", false)
@@ -331,13 +338,13 @@ program
     const enableSandbox = options.deep || options.sandbox;
     const enableTaint = options.deep || options.taint;
     const enableOpus = options.deep || options.opus;
-    if (options.provider !== "anthropic" && options.provider !== "orcarouter") {
+    if (!isLLMProvider(options.provider)) {
       console.error(
-        `Error: unknown --provider "${options.provider}". Expected "anthropic" or "orcarouter".`
+        `Error: unknown --provider "${options.provider}". Expected one of: ${SUPPORTED_PROVIDERS.join(", ")}.`
       );
       process.exit(1);
     }
-    const provider = options.provider as LLMProvider;
+    const provider: LLMProvider = options.provider;
 
     // ── External rule packs (--rule-pack) ────────────────────
     const rulePackPaths: string[] = options.rulePack ?? [];
@@ -620,16 +627,27 @@ program
     // ── Phase 4: Active injection testing ───────────────────
     let injectionResult: InjectionSuiteResult | null = null;
     if (enableInjection) {
-      logger.log({ level: "info", phase: "injection", message: "Running injection tests" });
-      injectionResult = await runInjectionTests(targetPath, provider);
-      if (injectionResult) {
-        const { renderInjectionResults } = await import("./reporter/terminal.js");
-        console.log(renderInjectionResults(injectionResult));
-        logger.log({
-          level: injectionResult.bypassed > 0 ? "warn" : "info",
-          phase: "injection",
-          message: `Injection tests: ${injectionResult.blocked}/${injectionResult.totalPayloads} blocked`,
-        });
+      const requiredKey = requiredApiKeyEnv(provider);
+      if (!hasProviderCredentials(provider)) {
+        console.error(
+          `\nError: ${requiredKey} environment variable required for --injection mode.\n` +
+            `Set it with: export ${requiredKey}=your-key-here\n`
+        );
+        if (!options.deep) {
+          process.exit(1);
+        }
+      } else {
+        logger.log({ level: "info", phase: "injection", message: "Running injection tests" });
+        injectionResult = await runInjectionTests(targetPath, provider);
+        if (injectionResult) {
+          const { renderInjectionResults } = await import("./reporter/terminal.js");
+          console.log(renderInjectionResults(injectionResult));
+          logger.log({
+            level: injectionResult.bypassed > 0 ? "warn" : "info",
+            phase: "injection",
+            message: `Injection tests: ${injectionResult.blocked}/${injectionResult.totalPayloads} blocked`,
+          });
+        }
       }
     }
 
@@ -651,9 +669,8 @@ program
 
     // ── Phase 6: Opus multi-agent analysis (if enabled) ─────
     if (enableOpus) {
-      const requiredKey =
-        provider === "orcarouter" ? "ORCAROUTER_API_KEY" : "ANTHROPIC_API_KEY";
-      if (!process.env[requiredKey]) {
+      const requiredKey = requiredApiKeyEnv(provider);
+      if (!hasProviderCredentials(provider)) {
         console.error(
           `\nError: ${requiredKey} environment variable required for --opus mode.\n` +
             `Set it with: export ${requiredKey}=your-key-here\n`
@@ -670,7 +687,7 @@ program
             provider,
           });
 
-          console.log(renderOpusAnalysis(opusAnalysis));
+          console.log(renderOpusAnalysis(opusAnalysis, providerDisplayName(provider)));
           logger.log({
             level: "info",
             phase: "opus",
