@@ -19,6 +19,7 @@ import {
 } from "./evidence-pack/index.js";
 import { runOpusPipeline, renderOpusAnalysis } from "./opus/index.js";
 import {
+  hasProviderCredentials,
   isLLMProvider,
   providerDisplayName,
   requiredApiKeyEnv,
@@ -627,7 +628,7 @@ program
     let injectionResult: InjectionSuiteResult | null = null;
     if (enableInjection) {
       const requiredKey = requiredApiKeyEnv(provider);
-      if (!process.env[requiredKey]) {
+      if (!hasProviderCredentials(provider)) {
         console.error(
           `\nError: ${requiredKey} environment variable required for --injection mode.\n` +
             `Set it with: export ${requiredKey}=your-key-here\n`
@@ -669,7 +670,7 @@ program
     // ── Phase 6: Opus multi-agent analysis (if enabled) ─────
     if (enableOpus) {
       const requiredKey = requiredApiKeyEnv(provider);
-      if (!process.env[requiredKey]) {
+      if (!hasProviderCredentials(provider)) {
         console.error(
           `\nError: ${requiredKey} environment variable required for --opus mode.\n` +
             `Set it with: export ${requiredKey}=your-key-here\n`

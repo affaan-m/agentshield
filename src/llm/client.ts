@@ -15,7 +15,7 @@ import Anthropic from "@anthropic-ai/sdk";
 
 export type LLMProvider = "anthropic" | "orcarouter" | "nodecode";
 
-export const SUPPORTED_PROVIDERS: readonly LLMProvider[] = [
+export const SUPPORTED_PROVIDERS: ReadonlyArray<LLMProvider> = [
   "anthropic",
   "orcarouter",
   "nodecode",
@@ -39,7 +39,7 @@ const ORCAROUTER_MODELS: Readonly<Record<string, string>> = {
 
 /** Return true when a CLI --provider string is a supported LLMProvider. */
 export function isLLMProvider(value: string): value is LLMProvider {
-  return (SUPPORTED_PROVIDERS as readonly string[]).includes(value);
+  return (SUPPORTED_PROVIDERS as ReadonlyArray<string>).includes(value);
 }
 
 /** Return the environment variable required to authenticate a provider. */
@@ -47,6 +47,17 @@ export function requiredApiKeyEnv(provider: LLMProvider): string {
   if (provider === "orcarouter") return ORCAROUTER_ENV_KEY;
   if (provider === "nodecode") return NODECODE_ENV_KEY;
   return "ANTHROPIC_API_KEY";
+}
+
+/** Return true when credentials for the selected provider are present in env. */
+export function hasProviderCredentials(
+  provider: LLMProvider,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  if (provider === "anthropic") {
+    return Boolean(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN);
+  }
+  return Boolean(env[requiredApiKeyEnv(provider)]);
 }
 
 /** Return the human-readable engine label for --opus reports. */

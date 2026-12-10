@@ -3,6 +3,7 @@ import {
   resolveModel,
   createLLMClient,
   isLLMProvider,
+  hasProviderCredentials,
   requiredApiKeyEnv,
   providerDisplayName,
   ORCAROUTER_BASE_URL,
@@ -34,6 +35,21 @@ describe("requiredApiKeyEnv", () => {
     expect(requiredApiKeyEnv("anthropic")).toBe("ANTHROPIC_API_KEY");
     expect(requiredApiKeyEnv("orcarouter")).toBe(ORCAROUTER_ENV_KEY);
     expect(requiredApiKeyEnv("nodecode")).toBe(NODECODE_ENV_KEY);
+  });
+});
+
+describe("hasProviderCredentials", () => {
+  it("accepts either ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN for anthropic", () => {
+    expect(hasProviderCredentials("anthropic", {})).toBe(false);
+    expect(hasProviderCredentials("anthropic", { ANTHROPIC_API_KEY: "sk-ant-1" })).toBe(true);
+    expect(hasProviderCredentials("anthropic", { ANTHROPIC_AUTH_TOKEN: "tok-1" })).toBe(true);
+  });
+
+  it("requires provider-specific keys for orcarouter and nodecode", () => {
+    expect(hasProviderCredentials("orcarouter", { ANTHROPIC_AUTH_TOKEN: "tok-1" })).toBe(false);
+    expect(hasProviderCredentials("orcarouter", { [ORCAROUTER_ENV_KEY]: "sk-orca-1" })).toBe(true);
+    expect(hasProviderCredentials("nodecode", { ANTHROPIC_AUTH_TOKEN: "tok-1" })).toBe(false);
+    expect(hasProviderCredentials("nodecode", { [NODECODE_ENV_KEY]: "sk-nc-1" })).toBe(true);
   });
 });
 
