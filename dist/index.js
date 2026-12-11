@@ -19628,23 +19628,25 @@ function evaluateGate(comparison, config = DEFAULT_GATE_CONFIG) {
     comparison
   };
 }
-function renderComparison(comparison) {
+function renderComparison(comparison, { newFindingsOnly = false } = {}) {
   const lines = [];
   const divider = "\u2500".repeat(60);
-  lines.push("");
-  lines.push(`  ${divider}`);
-  lines.push("  Baseline Comparison Report");
-  lines.push(`  ${divider}`);
-  lines.push("");
-  const direction = comparison.scoreDelta > 0 ? "+" : "";
-  const label = comparison.scoreDelta > 0 ? "IMPROVED" : comparison.scoreDelta < 0 ? "REGRESSED" : "UNCHANGED";
-  lines.push(
-    `  Score: ${comparison.baselineScore} \u2192 ${comparison.currentScore} (${direction}${comparison.scoreDelta}) [${label}]`
-  );
-  lines.push(
-    `  Baseline from: ${comparison.baselineTimestamp}`
-  );
-  lines.push("");
+  if (!newFindingsOnly) {
+    lines.push("");
+    lines.push(`  ${divider}`);
+    lines.push("  Baseline Comparison Report");
+    lines.push(`  ${divider}`);
+    lines.push("");
+    const direction = comparison.scoreDelta > 0 ? "+" : "";
+    const label = comparison.scoreDelta > 0 ? "IMPROVED" : comparison.scoreDelta < 0 ? "REGRESSED" : "UNCHANGED";
+    lines.push(
+      `  Score: ${comparison.baselineScore} \u2192 ${comparison.currentScore} (${direction}${comparison.scoreDelta}) [${label}]`
+    );
+    lines.push(
+      `  Baseline from: ${comparison.baselineTimestamp}`
+    );
+    lines.push("");
+  }
   if (comparison.newFindings.length > 0) {
     lines.push(`  NEW FINDINGS (${comparison.newFindings.length}):`);
     for (const f of comparison.newFindings) {
@@ -19652,7 +19654,10 @@ function renderComparison(comparison) {
       lines.push(`               ${f.file}`);
     }
     lines.push("");
+  } else if (newFindingsOnly) {
+    lines.push("  No new findings.");
   }
+  if (newFindingsOnly) return lines.join("\n");
   if (comparison.resolvedFindings.length > 0) {
     lines.push(`  RESOLVED FINDINGS (${comparison.resolvedFindings.length}):`);
     for (const f of comparison.resolvedFindings) {
@@ -26517,27 +26522,30 @@ program.command("scan").description("Scan a Claude Code configuration directory 
       process.exit(4);
     }
   }
-  let renderedReport;
-  switch (options.format) {
-    case "json":
-      renderedReport = renderJsonReport(report);
-      break;
-    case "markdown":
-      renderedReport = renderMarkdownReport(report);
-      break;
-    case "html":
-      renderedReport = renderHtmlReport(report);
-      break;
-    case "sarif":
-      renderedReport = renderSarifReport(report, {
-        policyEvaluation: policyEvaluation ?? void 0,
-        policyUri: options.policy
-      });
-      break;
-    default:
-      renderedReport = renderTerminalReport(report);
+  const showBaselineChangesOnly = options.format === "terminal" && options.baseline && !options.verbose;
+  if (!showBaselineChangesOnly) {
+    let renderedReport;
+    switch (options.format) {
+      case "json":
+        renderedReport = renderJsonReport(report);
+        break;
+      case "markdown":
+        renderedReport = renderMarkdownReport(report);
+        break;
+      case "html":
+        renderedReport = renderHtmlReport(report);
+        break;
+      case "sarif":
+        renderedReport = renderSarifReport(report, {
+          policyEvaluation: policyEvaluation ?? void 0,
+          policyUri: options.policy
+        });
+        break;
+      default:
+        renderedReport = renderTerminalReport(report);
+    }
+    emitReportOutput(renderedReport, options.output);
   }
-  emitReportOutput(renderedReport, options.output);
   if (options.compliance) {
     const frameworks = parseFrameworks(options.compliance);
     if (frameworks.length === 0) {
@@ -26590,12 +26598,19 @@ program.command("scan").description("Scan a Claude Code configuration directory 
     const { loadBaseline: loadBaseline2, compareBaseline: compareBaseline2, evaluateGate: evaluateGate2, renderComparison: renderComparison2, renderGateResult: renderGateResult2 } = await Promise.resolve().then(() => (init_baseline(), baseline_exports));
     const baseline2 = loadBaseline2(options.baseline);
     if (!baseline2) {
+      if (showBaselineChangesOnly) {
+        emitReportOutput(renderTerminalReport(report), options.output);
+      }
       console.error(`
   Error: Could not load baseline from ${options.baseline}
 `);
     } else {
       baselineComparison = compareBaseline2(baseline2, filteredResult.findings, report.score);
-      writeAuxiliaryOutput(renderComparison2(baselineComparison));
+      if (showBaselineChangesOnly) {
+        emitReportOutput(renderComparison2(baselineComparison, { newFindingsOnly: true }), options.output);
+      } else {
+        writeAuxiliaryOutput(renderComparison2(baselineComparison));
+      }
       logger.log({
         level: baselineComparison.isRegression ? "warn" : "info",
         phase: "baseline",

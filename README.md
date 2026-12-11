@@ -755,6 +755,10 @@ remain comparable during migration. Use it to create the accepted snapshot,
 then compare future scans with
 `agentshield scan --baseline .github/agentshield-baseline.json --gate`.
 
+With `scan --baseline`, terminal reports list only new findings by default.
+Use `--verbose` to see the full scan report and baseline comparison, including
+resolved findings. Other report formats and exit codes are unchanged.
+
 Runtime monitor lifecycle:
 
 ```bash

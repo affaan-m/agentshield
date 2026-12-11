@@ -433,28 +433,31 @@ program
       }
     }
 
-    // Output static scan
-    let renderedReport: string;
-    switch (options.format) {
-      case "json":
-        renderedReport = renderJsonReport(report);
-        break;
-      case "markdown":
-        renderedReport = renderMarkdownReport(report);
-        break;
-      case "html":
-        renderedReport = renderHtmlReport(report);
-        break;
-      case "sarif":
-        renderedReport = renderSarifReport(report, {
-          policyEvaluation: policyEvaluation ?? undefined,
-          policyUri: options.policy,
-        });
-        break;
-      default:
-        renderedReport = renderTerminalReport(report);
+    const showBaselineChangesOnly =
+      options.format === "terminal" && options.baseline && !options.verbose;
+    if (!showBaselineChangesOnly) {
+      let renderedReport: string;
+      switch (options.format) {
+        case "json":
+          renderedReport = renderJsonReport(report);
+          break;
+        case "markdown":
+          renderedReport = renderMarkdownReport(report);
+          break;
+        case "html":
+          renderedReport = renderHtmlReport(report);
+          break;
+        case "sarif":
+          renderedReport = renderSarifReport(report, {
+            policyEvaluation: policyEvaluation ?? undefined,
+            policyUri: options.policy,
+          });
+          break;
+        default:
+          renderedReport = renderTerminalReport(report);
+      }
+      emitReportOutput(renderedReport, options.output);
     }
-    emitReportOutput(renderedReport, options.output);
 
     if (options.compliance) {
       const frameworks = parseFrameworks(options.compliance);
@@ -507,10 +510,17 @@ program
         await import("./baseline/index.js");
       const baseline = loadBaseline(options.baseline);
       if (!baseline) {
+        if (showBaselineChangesOnly) {
+          emitReportOutput(renderTerminalReport(report), options.output);
+        }
         console.error(`\n  Error: Could not load baseline from ${options.baseline}\n`);
       } else {
         baselineComparison = compareBaseline(baseline, filteredResult.findings, report.score);
-        writeAuxiliaryOutput(renderComparison(baselineComparison));
+        if (showBaselineChangesOnly) {
+          emitReportOutput(renderComparison(baselineComparison, { newFindingsOnly: true }), options.output);
+        } else {
+          writeAuxiliaryOutput(renderComparison(baselineComparison));
+        }
         logger.log({
           level: baselineComparison.isRegression ? "warn" : "info",
           phase: "baseline",
