@@ -13474,23 +13474,25 @@ function evaluateGate(comparison, config = DEFAULT_GATE_CONFIG) {
     comparison
   };
 }
-function renderComparison(comparison) {
+function renderComparison(comparison, { newFindingsOnly = false } = {}) {
   const lines = [];
   const divider = "\u2500".repeat(60);
-  lines.push("");
-  lines.push(`  ${divider}`);
-  lines.push("  Baseline Comparison Report");
-  lines.push(`  ${divider}`);
-  lines.push("");
-  const direction = comparison.scoreDelta > 0 ? "+" : "";
-  const label = comparison.scoreDelta > 0 ? "IMPROVED" : comparison.scoreDelta < 0 ? "REGRESSED" : "UNCHANGED";
-  lines.push(
-    `  Score: ${comparison.baselineScore} \u2192 ${comparison.currentScore} (${direction}${comparison.scoreDelta}) [${label}]`
-  );
-  lines.push(
-    `  Baseline from: ${comparison.baselineTimestamp}`
-  );
-  lines.push("");
+  if (!newFindingsOnly) {
+    lines.push("");
+    lines.push(`  ${divider}`);
+    lines.push("  Baseline Comparison Report");
+    lines.push(`  ${divider}`);
+    lines.push("");
+    const direction = comparison.scoreDelta > 0 ? "+" : "";
+    const label = comparison.scoreDelta > 0 ? "IMPROVED" : comparison.scoreDelta < 0 ? "REGRESSED" : "UNCHANGED";
+    lines.push(
+      `  Score: ${comparison.baselineScore} \u2192 ${comparison.currentScore} (${direction}${comparison.scoreDelta}) [${label}]`
+    );
+    lines.push(
+      `  Baseline from: ${comparison.baselineTimestamp}`
+    );
+    lines.push("");
+  }
   if (comparison.newFindings.length > 0) {
     lines.push(`  NEW FINDINGS (${comparison.newFindings.length}):`);
     for (const f of comparison.newFindings) {
@@ -13498,7 +13500,10 @@ function renderComparison(comparison) {
       lines.push(`               ${f.file}`);
     }
     lines.push("");
+  } else if (newFindingsOnly) {
+    lines.push("  No new findings.");
   }
+  if (newFindingsOnly) return lines.join("\n");
   if (comparison.resolvedFindings.length > 0) {
     lines.push(`  RESOLVED FINDINGS (${comparison.resolvedFindings.length}):`);
     for (const f of comparison.resolvedFindings) {
